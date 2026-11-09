@@ -407,6 +407,7 @@
   </div>
 <script>
 const WORKSPACE_API = '/api/goal-workspace';
+const WORKSPACE_TIMEOUT_MS = 10000;
 const GOAL_DUMP_API = '/api/goal-dump';
 const VARIABLE_START = '【变量区】';
 const EXECUTION_START = '【执行区】';
@@ -429,6 +430,9 @@ let resultReturnFocus = null;
 let editorReturnFocus = null;
 let workspaceLoaded = false;
 let moreParameters = false;
+let copyManagement = false;
+let selectedCopyIds = new Set();
+let deletingCopies = false;
 
 const byId = (id) => document.getElementById(id);
 const statusEl = byId('status');
@@ -530,7 +534,7 @@ function enqueueSave(snapshot) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: snapshot,
-      signal: AbortSignal.timeout(3000),
+      signal: AbortSignal.timeout(WORKSPACE_TIMEOUT_MS),
     });
     if (!response.ok) {
       const payload = await response.json().catch(() => ({}));
@@ -562,18 +566,21 @@ function persistNow() {
 }
 
 async function loadWorkspace() {
+  if (deletingCopies) return;
   if (operationCopyId) return toast('正在落盘，请稍候');
   clearTimeout(saveTimer);
   closeExpandedEditor();
   setStatus('加载中...');
   try {
-    const response = await fetch(WORKSPACE_API, { signal: AbortSignal.timeout(3000) });
+    const response = await fetch(WORKSPACE_API, { signal: AbortSignal.timeout(WORKSPACE_TIMEOUT_MS) });
     if (!response.ok) {
       const payload = await response.json().catch(() => ({}));
       throw new Error(payload.message || '加载失败（' + response.status + '）');
     }
     workspace = normalizeWorkspace(await response.json());
     workspaceLoaded = true;
+    copyManagement = false;
+    selectedCopyIds.clear();
     templateDraft = null;
     editingTemplateId = null;
     undoReplacement = null;
@@ -590,8 +597,11 @@ async function loadWorkspace() {
   } catch (error) {
     console.error('[PromptBoard] Failed to load workspace:', error);
     setStatus('加载失败', 'err');
+    const message = error?.name === 'TimeoutError'
+      ? '加载工作台超时，请检查网络后重试。'
+      : (error instanceof Error ? error.message : String(error));
     byId('detail').innerHTML = '<div class="empty-state"><h2>无法加载 Goal 工作台</h2><p>' +
-      escapeHtml(error instanceof Error ? error.message : String(error)) +
+      escapeHtml(message) +
       '</p><button id="retry-load">重试</button></div>';
     byId('retry-load')?.addEventListener('click', loadWorkspace);
   }
@@ -637,6 +647,7 @@ function groupedTemplates() {
 }
 
 function selectItem(kind, id) {
+  if (deletingCopies) return;
   if (operationCopyId) return toast('正在落盘，请稍候');
   closePicker();
   activeTab = 'parameters';
@@ -645,6 +656,8 @@ function selectItem(kind, id) {
   closeExpandedEditor();
   templateDraft = null;
   editingTemplateId = null;
+  copyManagement = false;
+  selectedCopyIds.clear();
   workspace.activeItem = { kind, id };
   if (kind === 'template') {
     const template = workspace.templates.find((item) => item.id === id);
@@ -690,6 +703,13 @@ function renderSidebar() {
   }).join('');
   const copyRows = sortedCopies().map((copy) => {
     const activeClass = active?.kind === 'copy' && active.id === copy.id ? ' active' : '';
+    if (copyManagement) {
+      return '<label class="item !flex items-center gap-3 cursor-pointer"><input type="checkbox" class="!w-5 !h-5 shrink-0 !p-0 m-0 cursor-pointer" data-select-copy="' +
+        escapeHtml(copy.id) + '" ' + (selectedCopyIds.has(copy.id) ? 'checked ' : '') +
+        'aria-label="选择 ' + escapeHtml(copy.title || '未命名副本') + '" /><span class="min-w-0 flex-1"><span class="item-title">' +
+        escapeHtml(copy.title || '未命名副本') + '</span><span class="item-meta">' +
+        escapeHtml(copy.sourceTemplateTitle || '独立副本') + ' · ' + escapeHtml(formatUpdated(copy.updatedAt)) + '</span></span></label>';
+    }
     return '<button class="item' + activeClass + '" data-kind="copy" data-id="' +
       escapeHtml(copy.id) + '"><span class="item-title">' + escapeHtml(copy.title || '未命名副本') +
       '</span><span class="item-meta">' + escapeHtml(copy.sourceTemplateTitle || '独立副本') + ' · ' +
@@ -699,9 +719,38 @@ function renderSidebar() {
     '<section class="side-section"><div class="side-head"><span class="side-title">Goal 母版</span>' +
     '<span class="count">' + families.length + ' 组 · ' + workspace.templates.length + '</span></div>' +
     (templateRows || '<div class="side-empty">Prompt 库中暂无名称或 ID 包含 Goal 的分组</div>') + '</section>' +
-    '<section class="side-section"><div class="side-head"><span class="side-title">工作副本</span>' +
-    '<span class="count">' + workspace.workingCopies.length + '</span></div>' +
-    (copyRows || '<div class="side-empty">从母版创建独立工作副本</div>') + '</section><a href="/prompt-board.html" class="min-[781px]:!hidden block p-4 text-[var(--accent)]">前往 Prompt 库 →</a>';
+    '<section class="side-section"><div class="side-head flex-wrap"><span class="side-title">工作副本</span>' +
+    '<span class="count">' + workspace.workingCopies.length + '</span>' +
+    (workspace.workingCopies.length ? '<button id="manage-copies" class="!text-xs">' + (copyManagement ? '取消' : '批量管理') + '</button>' : '') +
+    (copyManagement ? '<div class="w-full flex flex-wrap items-center gap-2">' +
+      '<span id="copy-selection-count" class="text-xs" aria-live="polite">已选 ' + selectedCopyIds.size + ' 项</span>' +
+      '<button id="select-all-copies" class="!text-xs">' + (selectedCopyIds.size === workspace.workingCopies.length ? '取消全选' : '全选') + '</button>' +
+      '<button id="delete-selected-copies" class="danger !text-xs" ' + (!selectedCopyIds.size ? 'disabled' : '') + '>删除所选（' + selectedCopyIds.size + '）</button></div>' : '') +
+    '</div>' + (copyRows || '<div class="side-empty">从母版创建独立工作副本</div>') + '</section><a href="/prompt-board.html" class="min-[781px]:!hidden block p-4 text-[var(--accent)]">前往 Prompt 库 →</a>';
+  byId('manage-copies')?.addEventListener('click', () => {
+    if (operationCopyId) return toast('正在落盘，请稍候');
+    copyManagement = !copyManagement;
+    selectedCopyIds.clear();
+    renderSidebar();
+    byId('manage-copies')?.focus();
+  });
+  byId('select-all-copies')?.addEventListener('click', () => {
+    selectedCopyIds = selectedCopyIds.size === workspace.workingCopies.length
+      ? new Set() : new Set(workspace.workingCopies.map(copy => copy.id));
+    renderSidebar();
+    byId('select-all-copies')?.focus();
+  });
+  byId('delete-selected-copies')?.addEventListener('click', deleteSelectedCopies);
+  byId('sidebar').querySelectorAll('[data-select-copy]').forEach(element => {
+    element.addEventListener('change', () => {
+      if (element.checked) selectedCopyIds.add(element.dataset.selectCopy);
+      else selectedCopyIds.delete(element.dataset.selectCopy);
+      byId('copy-selection-count').textContent = '已选 ' + selectedCopyIds.size + ' 项';
+      byId('select-all-copies').textContent = selectedCopyIds.size === workspace.workingCopies.length ? '取消全选' : '全选';
+      byId('delete-selected-copies').textContent = '删除所选（' + selectedCopyIds.size + '）';
+      byId('delete-selected-copies').disabled = !selectedCopyIds.size;
+    });
+  });
   byId('sidebar').querySelectorAll('[data-template-family]').forEach((element) => {
     element.addEventListener('click', () => {
       expandedTemplateFamily = element.dataset.templateFamily;
@@ -918,7 +967,57 @@ function deleteTemplate(template) {
   persistNow().catch(() => toast('删除保存失败'));
 }
 
+async function deleteSelectedCopies() {
+  if (deletingCopies || !selectedCopyIds.size) return;
+  if (operationCopyId) return toast('正在落盘，请稍候');
+  const copies = sortedCopies().filter(copy => selectedCopyIds.has(copy.id));
+  if (!copies.length) return;
+  if (!confirm('删除以下 ' + copies.length + ' 个工作副本？\n\n' +
+    copies.map(copy => '• ' + (copy.title || '未命名副本')).join('\n') +
+    '\n\n删除后无法撤销，母版和已落盘附件会保留。')) return;
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  const next = JSON.parse(snapshotWorkspace());
+  next.workingCopies = next.workingCopies.filter(copy => !selectedCopyIds.has(copy.id));
+  const activeDeleted = next.activeItem?.kind === 'copy' && selectedCopyIds.has(next.activeItem.id);
+  if (activeDeleted) {
+    const remaining = sortedCopies().find(copy => !selectedCopyIds.has(copy.id));
+    next.activeItem = remaining ? { kind: 'copy', id: remaining.id }
+      : (next.templates[0] ? { kind: 'template', id: next.templates[0].id } : null);
+  }
+  deletingCopies = true;
+  syncModalInert();
+  byId('delete-selected-copies').textContent = '正在删除…';
+  try {
+    await enqueueSave(JSON.stringify(next));
+    workspace = next;
+    copyManagement = false;
+    selectedCopyIds.clear();
+    if (activeDeleted) {
+      clearSavedSelection();
+      undoReplacement = null;
+      lastDumpPath = '';
+      lastDumpMessage = '';
+      lastDumpError = false;
+      activeTab = 'parameters';
+      moreParameters = false;
+      render();
+    } else renderSidebar();
+    setStatus('已保存', 'ok');
+    toast('已删除 ' + copies.length + ' 个工作副本');
+  } catch (error) {
+    console.error('[GoalBoard] Failed to delete copies:', error);
+    renderSidebar();
+    toast('删除未确认成功，已保留勾选，请重试');
+  } finally {
+    deletingCopies = false;
+    syncModalInert();
+    (byId('delete-selected-copies') || byId('manage-copies') || byId('sidebar').querySelector('button'))?.focus();
+  }
+}
+
 function deleteCopy(copy) {
+  if (deletingCopies) return;
   if (operationCopyId) return toast('正在落盘，请稍候');
   if (!confirm('删除工作副本“' + copy.title + '”？已经落盘的附件会继续保留。')) return;
   workspace.workingCopies = workspace.workingCopies.filter((item) => item.id !== copy.id);
@@ -1392,6 +1491,7 @@ function undoDumpReplacement(copy) {
 }
 
 document.addEventListener('keydown', (event) => {
+  if (deletingCopies) { event.preventDefault(); return; }
   if (event.key === 'Escape') {
     if (byId('result-modal').getAttribute('aria-hidden') === 'false') closeResult();
     else if (expandedEditorState) closeExpandedEditor();
@@ -1475,6 +1575,7 @@ function openPicker() {
 }
 
 function closePicker() {
+  if (deletingCopies) return;
   const wasOpen = byId('open-picker').getAttribute('aria-expanded') === 'true';
   byId('sidebar').classList.add('max-[780px]:!hidden');
   byId('picker-backdrop').classList.add('!hidden');
@@ -1486,8 +1587,8 @@ function closePicker() {
 
 function syncModalInert() {
   const resultOpen = byId('result-modal').getAttribute('aria-hidden') === 'false';
-  document.querySelector('.layout').inert = Boolean(expandedEditorState) || resultOpen;
-  document.querySelector('header').inert = Boolean(expandedEditorState) || resultOpen;
+  document.querySelector('.layout').inert = Boolean(expandedEditorState) || resultOpen || deletingCopies;
+  document.querySelector('header').inert = Boolean(expandedEditorState) || resultOpen || deletingCopies;
   byId('editor-modal').inert = resultOpen;
 }
 
@@ -1568,6 +1669,7 @@ function renderFiles(copy) {
 }
 
 function openAttachmentSheet(copy) {
+  if (deletingCopies) return;
   if (operationCopyId) return toast('正在落盘，请稍候');
   openResult('新增参考附件', '<label class="field-label" for="attachment-name">附件名称</label><input id="attachment-name" value="参考资料" maxlength="120" />' +
     '<label class="field-label mt-4" for="attachment-text">粘贴内容</label><textarea id="attachment-text" class="!min-h-48" placeholder="粘贴日志、需求或测试参考…"></textarea>' +
@@ -1640,6 +1742,7 @@ statusEl.setAttribute('role', 'button');
 statusEl.setAttribute('tabindex', '0');
 statusEl.setAttribute('title', '点击立即保存 / 重试保存');
 statusEl.addEventListener('click', () => {
+  if (deletingCopies) return;
   if (!workspaceLoaded) { loadWorkspace(); return; }
   persistNow().catch(() => toast('保存失败，请检查网络后重试'));
 });

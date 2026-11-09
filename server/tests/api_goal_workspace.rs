@@ -436,3 +436,31 @@ async fn goal_file_history_round_trips_with_real_dump_and_legacy_workspace() {
     .unwrap();
     assert_eq!(disk, saved);
 }
+
+#[tokio::test]
+#[serial]
+async fn goal_workspace_compresses_large_responses_without_changing_data() {
+    use axum::{body::Body, http::Request};
+    use http_body_util::BodyExt;
+    use std::io::Read;
+    use tower::ServiceExt;
+
+    let temp = tempfile::TempDir::new().unwrap();
+    let home = temp.path().to_string_lossy().to_string();
+    let _env = EnvGuard::set(&[("HOME", home.as_str())]);
+    let mut data = workspace();
+    data["workingCopies"][0]["body"] = json!("完整 Goal 正文\n".repeat(10000));
+    let response = send_post_json(test_app(), "/api/goal-workspace", data.clone()).await;
+    assert_status(&response, StatusCode::OK);
+    let response = test_app().oneshot(Request::builder()
+        .uri("/api/goal-workspace")
+        .header("accept-encoding", "gzip")
+        .body(Body::empty()).unwrap()).await.unwrap();
+    assert_status(&response, StatusCode::OK);
+    assert_eq!(response.headers()["content-encoding"], "gzip");
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    assert!(bytes.len() < serde_json::to_vec(&data).unwrap().len() / 10);
+    let mut decoded = String::new();
+    flate2::read::GzDecoder::new(bytes.as_ref()).read_to_string(&mut decoded).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&decoded).unwrap(), data);
+}

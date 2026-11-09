@@ -260,7 +260,9 @@ fn build_router_with_cache(state: AppState, static_cache: static_cache::StaticCa
         .route("/api/dump-file", post(api_dump_file))
         .route(
             "/api/goal-workspace",
-            get(api_get_goal_workspace).post(api_set_goal_workspace),
+            get(api_get_goal_workspace)
+                .post(api_set_goal_workspace)
+                .layer(CompressionLayer::new()),
         )
         .route("/api/goal-dump", post(api_goal_dump))
         .route("/api/upload", post(api_upload_file))

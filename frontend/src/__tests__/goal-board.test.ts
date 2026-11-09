@@ -312,3 +312,86 @@ describe('Goal 母版维护', () => {
     expect(document.getElementById('edit-template')).not.toBeNull()
   })
 })
+
+describe('工作副本批量删除', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+  const multiple = { ...workspace, workingCopies: [workspace.workingCopies[0], {
+    ...workspace.workingCopies[0], id: 'second', title: '第二个副本',
+  }] }
+  const click = (id: string) => fireEvent.click(document.getElementById(id)!)
+  const select = (id: string) => fireEvent.click(document.querySelector(`[data-select-copy="${id}"]`)!)
+
+  it('勾选不切换详情，仅保存一次，并保留当前副本', async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify(multiple)))
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await loadGoalBoard(fetchMock)
+    const title = document.getElementById('copy-title')
+    click('manage-copies')
+    expect(document.getElementById('delete-selected-copies')).toBeDisabled()
+    select('second')
+    expect(document.getElementById('copy-title')).toBe(title)
+    click('delete-selected-copies')
+    await waitFor(() => expect(document.getElementById('manage-copies')).toHaveTextContent('批量管理'))
+    const posts = fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')
+    expect(posts).toHaveLength(1)
+    const saved = JSON.parse(String(posts[0][1]?.body))
+    expect(saved.workingCopies.map((copy: { id: string }) => copy.id)).toEqual(['copy-test'])
+    expect(saved.activeItem).toEqual(workspace.activeItem)
+    expect(document.getElementById('copy-title')).toBe(title)
+  })
+
+  it('取消确认保留勾选，退出管理清空勾选', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(multiple)))
+    vi.spyOn(window, 'confirm').mockReturnValue(false)
+    await loadGoalBoard(fetchMock)
+    click('manage-copies'); select('second'); click('delete-selected-copies')
+    expect(document.querySelector('[data-select-copy="second"]')).toBeChecked()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    click('manage-copies'); click('manage-copies')
+    expect(document.getElementById('delete-selected-copies')).toBeDisabled()
+  })
+
+  it('失败保留勾选，重试后切换到剩余副本', async () => {
+    let fail = true
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === 'POST' && fail ? new Response('{}', { status: 500 }) : new Response(JSON.stringify(multiple)))
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await loadGoalBoard(fetchMock)
+    click('manage-copies'); select('copy-test'); click('delete-selected-copies')
+    await waitFor(() => expect(document.getElementById('status')).toHaveTextContent('保存失败'))
+    expect(document.querySelector('[data-select-copy="copy-test"]')).toBeChecked()
+    expect(document.getElementById('copy-title')).toHaveValue('测试副本')
+    fail = false
+    click('delete-selected-copies')
+    await waitFor(() => expect(document.getElementById('copy-title')).toHaveValue('第二个副本'))
+  })
+
+  it('全选可取消，全部删除后显示空态', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await loadGoalBoard(vi.fn(async () => new Response(JSON.stringify(multiple))))
+    click('manage-copies'); click('select-all-copies')
+    expect(document.getElementById('delete-selected-copies')).toHaveTextContent('删除所选（2）')
+    click('select-all-copies')
+    expect(document.getElementById('delete-selected-copies')).toBeDisabled()
+    click('select-all-copies'); click('delete-selected-copies')
+    await waitFor(() => expect(document.getElementById('detail')).toHaveTextContent('暂无 Goal 分组'))
+    expect(document.getElementById('sidebar')).toHaveTextContent('从母版创建独立工作副本')
+  })
+})
+
+it('加载超时展示中文提示，点击重试能恢复', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  const fetchMock = vi.fn()
+    .mockRejectedValueOnce(new DOMException('signal timed out', 'TimeoutError'))
+    .mockImplementation(async () => new Response(JSON.stringify(workspace)))
+  try {
+    await loadGoalBoard(fetchMock, () => expect(document.getElementById('retry-load')).not.toBeNull())
+    expect(document.getElementById('detail')).toHaveTextContent('加载工作台超时，请检查网络后重试。')
+    fireEvent.click(document.getElementById('retry-load')!)
+    await waitFor(() => expect(document.getElementById('copy-title')).toHaveValue('测试副本'))
+  } finally {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  }
+})
