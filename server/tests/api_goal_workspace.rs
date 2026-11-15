@@ -1,11 +1,16 @@
 mod common;
 
-use axum::http::StatusCode;
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+    response::Response,
+};
 use common::{
     assert_status, body_json, send_get, send_post_bytes, send_post_json, test_app, EnvGuard,
 };
 use serde_json::{json, Value};
 use serial_test::serial;
+use tower::ServiceExt;
 
 fn workspace() -> Value {
     json!({
@@ -32,6 +37,25 @@ fn workspace() -> Value {
     })
 }
 
+async fn post_workspace(body: Value, etag: &str) -> Response {
+    test_app()
+        .oneshot(
+            Request::post("/api/goal-workspace")
+                .header("content-type", "application/json")
+                .header("if-match", etag)
+                .body(Body::from(serde_json::to_vec(&body).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+async fn save_workspace(body: Value) -> Response {
+    let response = send_get(test_app(), "/api/goal-workspace").await;
+    let etag = response.headers()["etag"].to_str().unwrap().to_string();
+    post_workspace(body, &etag).await
+}
+
 #[tokio::test]
 #[serial]
 async fn goal_workspace_round_trips_and_uses_atomic_file() {
@@ -39,7 +63,7 @@ async fn goal_workspace_round_trips_and_uses_atomic_file() {
     let home = temp.path().to_string_lossy().to_string();
     let _env = EnvGuard::set(&[("HOME", home.as_str())]);
 
-    let response = send_post_json(test_app(), "/api/goal-workspace", workspace()).await;
+    let response = save_workspace(workspace()).await;
     assert_status(&response, StatusCode::OK);
 
     let response = send_get(test_app(), "/api/goal-workspace").await;
@@ -53,6 +77,77 @@ async fn goal_workspace_round_trips_and_uses_atomic_file() {
         .file_name()
         .to_string_lossy()
         .ends_with(".tmp")));
+}
+
+#[tokio::test]
+#[serial]
+async fn goal_workspace_requires_a_revision_and_preserves_existing_data() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let home = temp.path().to_string_lossy().to_string();
+    let _env = EnvGuard::set(&[("HOME", home.as_str())]);
+    assert_status(&save_workspace(workspace()).await, StatusCode::OK);
+    let response = send_post_json(test_app(), "/api/goal-workspace", workspace()).await;
+    assert_status(&response, StatusCode::PRECONDITION_REQUIRED);
+    assert_eq!(
+        body_json(response).await["error"],
+        "workspace_revision_required"
+    );
+    let response = send_get(test_app(), "/api/goal-workspace").await;
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(body_json(response).await, workspace());
+}
+
+#[tokio::test]
+#[serial]
+async fn concurrent_goal_workspace_saves_allow_only_one_writer_per_revision() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let home = temp.path().to_string_lossy().to_string();
+    let _env = EnvGuard::set(&[("HOME", home.as_str())]);
+    assert_status(&save_workspace(workspace()).await, StatusCode::OK);
+    let response = send_get(test_app(), "/api/goal-workspace").await;
+    let etag = response.headers()["etag"].to_str().unwrap().to_string();
+    let mut first = workspace();
+    first["templates"][0]["body"] = json!("first editor");
+    let mut second = workspace();
+    second["templates"][0]["body"] = json!("second editor");
+    let (a, b) = tokio::join!(
+        post_workspace(first.clone(), &etag),
+        post_workspace(second.clone(), &etag),
+    );
+    let first_won = a.status() == StatusCode::OK;
+    assert_eq!(
+        a.status(),
+        if first_won { StatusCode::OK } else { StatusCode::CONFLICT }
+    );
+    assert_eq!(
+        b.status(),
+        if first_won { StatusCode::CONFLICT } else { StatusCode::OK }
+    );
+    let response = send_get(test_app(), "/api/goal-workspace").await;
+    assert_ne!(response.headers()["etag"], etag);
+    assert_eq!(body_json(response).await, if first_won { first } else { second });
+}
+
+#[tokio::test]
+#[serial]
+async fn goal_workspace_detects_agent_edits_on_disk_before_an_old_page_saves() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let home = temp.path().to_string_lossy().to_string();
+    let _env = EnvGuard::set(&[("HOME", home.as_str())]);
+    assert_status(&save_workspace(workspace()).await, StatusCode::OK);
+    let response = send_get(test_app(), "/api/goal-workspace").await;
+    let etag = response.headers()["etag"].to_str().unwrap().to_string();
+    let path = temp.path().join("promptgoal/workspace.json");
+    let mut agent_edit = workspace();
+    agent_edit["templates"][0]["body"] = json!("new mother prompt from agent");
+    let bytes = serde_json::to_vec_pretty(&agent_edit).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let mut page_edit = workspace();
+    page_edit["workingCopies"][0]["title"] = json!("page draft");
+    let response = post_workspace(page_edit, &etag).await;
+    assert_status(&response, StatusCode::CONFLICT);
+    assert_eq!(body_json(response).await["error"], "workspace_conflict");
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
 }
 
 #[tokio::test]
@@ -74,7 +169,7 @@ async fn goal_workspace_rejects_invalid_json_ids_and_variable_names() {
 
     let mut invalid_id = workspace();
     invalid_id["templates"][0]["id"] = json!("../escape");
-    let response = send_post_json(test_app(), "/api/goal-workspace", invalid_id).await;
+    let response = save_workspace(invalid_id).await;
     assert_status(&response, StatusCode::BAD_REQUEST);
     assert_eq!(body_json(response).await["error"], "invalid_workspace");
 
@@ -83,7 +178,7 @@ async fn goal_workspace_rejects_invalid_json_ids_and_variable_names() {
         {"name": "TEST_HINT", "defaultValue": "one"},
         {"name": "test_hint", "defaultValue": "two"}
     ]);
-    let response = send_post_json(test_app(), "/api/goal-workspace", duplicate_variable).await;
+    let response = save_workspace(duplicate_variable).await;
     assert_status(&response, StatusCode::BAD_REQUEST);
     assert_eq!(body_json(response).await["error"], "invalid_workspace");
 }
@@ -95,7 +190,7 @@ async fn goal_dump_is_copy_scoped_preserves_bytes_and_rejects_empty_text() {
     let home = temp.path().to_string_lossy().to_string();
     let _env = EnvGuard::set(&[("HOME", home.as_str())]);
     assert_status(
-        &send_post_json(test_app(), "/api/goal-workspace", workspace()).await,
+        &save_workspace(workspace()).await,
         StatusCode::OK,
     );
 
@@ -147,7 +242,7 @@ async fn goal_dump_rejects_text_over_fifty_megabytes() {
     let home = temp.path().to_string_lossy().to_string();
     let _env = EnvGuard::set(&[("HOME", home.as_str())]);
     assert_status(
-        &send_post_json(test_app(), "/api/goal-workspace", workspace()).await,
+        &save_workspace(workspace()).await,
         StatusCode::OK,
     );
 
@@ -327,7 +422,7 @@ async fn clean_workspace_is_not_resynced_from_legacy_prompt_library() {
     let _env = EnvGuard::set(&[("HOME", home.as_str())]);
     let saved = workspace();
     assert_status(
-        &send_post_json(test_app(), "/api/goal-workspace", saved.clone()).await,
+        &save_workspace(saved.clone()).await,
         StatusCode::OK,
     );
     std::fs::write(
@@ -403,7 +498,7 @@ async fn goal_file_history_round_trips_with_real_dump_and_legacy_workspace() {
     let _env = EnvGuard::set(&[("HOME", home.as_str())]);
     let mut saved = workspace();
     assert_status(
-        &send_post_json(test_app(), "/api/goal-workspace", saved.clone()).await,
+        &save_workspace(saved.clone()).await,
         StatusCode::OK,
     );
     let text = "【变量区】\nTEST_HINT = 原样保留\n\n【执行区】\n第一行\n第二行\n";
@@ -423,7 +518,7 @@ async fn goal_file_history_round_trips_with_real_dump_and_legacy_workspace() {
         {"id": "file-2", "path": path, "kind": "attachment", "label": "测试参考", "createdAt": "2026-09-11T00:01:00Z", "revision": 3}
     ]);
     assert_status(
-        &send_post_json(test_app(), "/api/goal-workspace", saved.clone()).await,
+        &save_workspace(saved.clone()).await,
         StatusCode::OK,
     );
     assert_eq!(
@@ -450,7 +545,7 @@ async fn goal_workspace_compresses_large_responses_without_changing_data() {
     let _env = EnvGuard::set(&[("HOME", home.as_str())]);
     let mut data = workspace();
     data["workingCopies"][0]["body"] = json!("完整 Goal 正文\n".repeat(10000));
-    let response = send_post_json(test_app(), "/api/goal-workspace", data.clone()).await;
+    let response = save_workspace(data.clone()).await;
     assert_status(&response, StatusCode::OK);
     let response = test_app().oneshot(Request::builder()
         .uri("/api/goal-workspace")

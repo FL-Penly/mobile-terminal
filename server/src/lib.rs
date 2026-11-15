@@ -4786,6 +4786,30 @@ async fn write_user_config(path: PathBuf, body: axum::body::Bytes) -> Response {
 
 const GOAL_WORKSPACE_VERSION: u8 = 1;
 const MAX_GOAL_BODY_BYTES: usize = 50 * 1024 * 1024;
+static GOAL_WORKSPACE_LOCK: Mutex<()> = Mutex::new(());
+
+fn goal_workspace_lock() -> Result<std::sync::MutexGuard<'static, ()>, ApiError> {
+    GOAL_WORKSPACE_LOCK.lock().map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "workspace_lock_failed".to_string(),
+            "Goal workspace is temporarily unavailable".to_string(),
+        )
+    })
+}
+
+fn goal_workspace_etag(workspace: &GoalWorkspace) -> Result<String, ApiError> {
+    let body = serde_json::to_vec(workspace).map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "serialize_failed".to_string(),
+            error.to_string(),
+        )
+    })?;
+    let mut hasher = DefaultHasher::new();
+    body.hash(&mut hasher);
+    Ok(format!("\"{:016x}\"", hasher.finish()))
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -5581,11 +5605,21 @@ async fn api_get_goal_workspace() -> Response {
     };
     let legacy_path = user_config_path();
     match tokio::task::spawn_blocking(move || {
-        load_or_create_goal_workspace(&workspace_path, &legacy_path)
+        let _guard = goal_workspace_lock()?;
+        let workspace = load_or_create_goal_workspace(&workspace_path, &legacy_path)?;
+        let etag = goal_workspace_etag(&workspace)?;
+        Ok::<_, ApiError>((workspace, etag))
     })
     .await
     {
-        Ok(Ok(workspace)) => Json(workspace).into_response(),
+        Ok(Ok((workspace, etag))) => (
+            [
+                (header::ETAG, etag),
+                (header::CACHE_CONTROL, "no-store".to_string()),
+            ],
+            Json(workspace),
+        )
+            .into_response(),
         Ok(Err((status, code, message))) => json_error(&code, &message, status),
         Err(error) => json_error(
             "read_task_failed",
@@ -5596,6 +5630,11 @@ async fn api_get_goal_workspace() -> Response {
 }
 
 async fn api_set_goal_workspace(req: Request) -> Response {
+    let expected_revision = req
+        .headers()
+        .get(header::IF_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     let body = match axum::body::to_bytes(req.into_body(), MAX_GOAL_BODY_BYTES).await {
         Ok(body) => body,
         Err(_) => {
@@ -5629,12 +5668,41 @@ async fn api_set_goal_workspace(req: Request) -> Response {
             );
         }
     };
+    let Some(expected_revision) = expected_revision else {
+        return json_error(
+            "workspace_revision_required",
+            "工作台页面版本已过期，请保留本页内容，重新加载后再保存",
+            StatusCode::PRECONDITION_REQUIRED,
+        );
+    };
     let path = match goal_workspace_path() {
         Ok(path) => path,
         Err((status, code, message)) => return json_error(&code, &message, status),
     };
-    match tokio::task::spawn_blocking(move || atomic_write(&path, &body)).await {
-        Ok(Ok(())) => Json(serde_json::json!({ "success": true })).into_response(),
+    let legacy_path = user_config_path();
+    match tokio::task::spawn_blocking(move || {
+        let _guard = goal_workspace_lock()?;
+        let current = load_or_create_goal_workspace(&path, &legacy_path)?;
+        if goal_workspace_etag(&current)? != expected_revision {
+            return Err((
+                StatusCode::CONFLICT,
+                "workspace_conflict".to_string(),
+                "其他页面或 Agent 已更新工作台，本页修改尚未覆盖服务器，请合并后保存".to_string(),
+            ));
+        }
+        atomic_write(&path, &body)?;
+        goal_workspace_etag(&workspace)
+    })
+    .await
+    {
+        Ok(Ok(etag)) => (
+            [
+                (header::ETAG, etag),
+                (header::CACHE_CONTROL, "no-store".to_string()),
+            ],
+            Json(serde_json::json!({ "success": true })),
+        )
+            .into_response(),
         Ok(Err((status, code, message))) => json_error(&code, &message, status),
         Err(error) => json_error(
             "write_task_failed",
@@ -5698,6 +5766,7 @@ async fn api_goal_dump(req: Request) -> Response {
     let text = request.text.into_bytes();
     let timestamp = Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
     match tokio::task::spawn_blocking(move || {
+        let _guard = goal_workspace_lock()?;
         let workspace = load_or_create_goal_workspace(&workspace_path, &legacy_path)?;
         if !workspace
             .working_copies

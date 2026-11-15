@@ -417,6 +417,10 @@ let templateDraft = null;
 let editingTemplateId = null;
 let saveTimer = null;
 let saveChain = Promise.resolve();
+let workspaceETag = null;
+let workspaceBase = null;
+let workspaceConflict = null;
+let workspaceGeneration = 0;
 let savedSelection = { copyId: null, targetKey: null, target: null, textarea: null, start: 0, end: 0 };
 let undoReplacement = null;
 let expandedEditorState = null;
@@ -527,24 +531,152 @@ function snapshotWorkspace() {
   return JSON.stringify(workspace);
 }
 
+async function fetchWorkspaceSnapshot() {
+  const response = await fetch(WORKSPACE_API, { cache: 'no-store', signal: AbortSignal.timeout(WORKSPACE_TIMEOUT_MS) });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(payload.message || '加载失败（' + response.status + '）');
+  }
+  const etag = response.headers.get('ETag');
+  if (!etag) throw new Error('工作台服务需要更新；本页内容已保留，请更新服务后重试。');
+  return { workspace: normalizeWorkspace(await response.json()), etag };
+}
+
+function mergeWorkspaceSnapshots(base, local, remote, choices = {}) {
+  const conflicts = [];
+  const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  function merge(before, ours, theirs, path) {
+    if (equal(ours, theirs)) return ours;
+    if (equal(ours, before)) return theirs;
+    if (equal(theirs, before)) return ours;
+    if (path.at(-1) === 'updatedAt' && typeof ours === 'string' && typeof theirs === 'string') return ours > theirs ? ours : theirs;
+    if (path.length === 1 && path[0] === 'activeItem') return ours;
+    if (isRecord(before) && isRecord(ours) && isRecord(theirs)) {
+      const result = {};
+      for (const key of new Set([...Object.keys(theirs), ...Object.keys(ours), ...Object.keys(before)])) {
+        const value = merge(before[key], ours[key], theirs[key], [...path, key]);
+        if (value !== undefined) result[key] = value;
+      }
+      return result;
+    }
+    if ([before, ours, theirs].every(Array.isArray)) {
+      const key = path.at(-1) === 'variables' ? 'name' : 'id';
+      const keyed = array => array.every(item => isRecord(item) && typeof item[key] === 'string') && new Set(array.map(item => item[key])).size === array.length;
+      if ([before, ours, theirs].every(keyed)) {
+        const index = array => new Map(array.map(item => [item[key], item]));
+        const b = index(before), l = index(ours), r = index(theirs);
+        const order = equal(before.map(item => item[key]), theirs.map(item => item[key])) ? ours : theirs;
+        return [...new Set([...order.map(item => item[key]), ...ours.map(item => item[key]), ...theirs.map(item => item[key])])]
+          .map(id => merge(b.get(id), l.get(id), r.get(id), [...path, id])).filter(item => item !== undefined);
+      }
+    }
+    const id = JSON.stringify(path);
+    if (choices[id] === 'remote') return theirs;
+    if (choices[id] === 'local') return ours;
+    conflicts.push({ id, path, local: ours, remote: theirs });
+    return ours;
+  }
+  const merged = merge(base, local, remote, []);
+  for (const copy of merged.workingCopies) {
+    const ours = local.workingCopies.find(item => item.id === copy.id);
+    const theirs = remote.workingCopies.find(item => item.id === copy.id);
+    const content = item => item && { variables: item.variables, body: item.body };
+    if (ours && theirs && !equal(content(copy), content(ours)) && !equal(content(copy), content(theirs))) {
+      copy.contentRevision = Math.max(ours.contentRevision ?? 0, theirs.contentRevision ?? 0) + 1;
+    }
+  }
+  return { workspace: merged, conflicts };
+}
+
+function downloadWorkspaceBackup(data, suffix) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'goal-workspace-' + suffix + '-' + Date.now() + '.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function showWorkspaceConflict() {
+  if (!workspaceConflict || operationCopyId || deletingCopies) return;
+  const remote = workspaceConflict;
+  const local = clone(workspace);
+  if (templateDraft) {
+    openResult('工作台有更新', '<p>服务器内容已更新，本页母版编辑仍保留。请关闭此提示，完成或取消当前母版编辑后，再点击保存处理合并。</p>');
+    return;
+  }
+  const result = mergeWorkspaceSnapshots(workspaceBase, local, remote.workspace);
+  const describe = value => value === undefined ? '（已删除）' : typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+  const rows = result.conflicts.map((item, i) => '<section class="mt-4"><p class="break-all">' + escapeHtml(item.path.join(' / ')) + '</p>' +
+    '<label class="block"><input type="radio" name="conflict-' + i + '" value="local"> 使用本页内容</label><pre class="max-h-40 overflow-auto whitespace-pre-wrap break-all text-sm">' + escapeHtml(describe(item.local)) + '</pre>' +
+    '<label class="block"><input type="radio" name="conflict-' + i + '" value="remote"> 使用服务器内容</label><pre class="max-h-40 overflow-auto whitespace-pre-wrap break-all text-sm">' + escapeHtml(describe(item.remote)) + '</pre></section>').join('');
+  openResult('合并工作台修改', '<p>服务器有新修改，本页尚未覆盖它。不同位置的修改会一起保留；同一位置的冲突请逐项选择。</p>' + rows +
+    '<div class="mt-4 grid grid-cols-2 gap-2"><button id="backup-local-workspace">下载本页备份</button><button id="backup-remote-workspace">下载服务器备份</button></div>' +
+    '<button id="merge-workspace" class="primary mt-3 w-full"' + (result.conflicts.length ? ' disabled' : '') + '>合并并保存</button>');
+  byId('backup-local-workspace').onclick = () => downloadWorkspaceBackup(local, 'local');
+  byId('backup-remote-workspace').onclick = () => downloadWorkspaceBackup(remote.workspace, 'remote');
+  const selected = () => Object.fromEntries(result.conflicts.map((item, i) => [item.id, byId('result-content').querySelector('input[name="conflict-' + i + '"]:checked')?.value]));
+  byId('result-content').querySelectorAll('input[type="radio"]').forEach(input => {
+    input.onchange = () => { byId('merge-workspace').disabled = Object.values(selected()).some(value => !value); };
+  });
+  byId('merge-workspace').onclick = () => {
+    const merged = mergeWorkspaceSnapshots(workspaceBase, local, remote.workspace, selected());
+    if (merged.conflicts.length) return;
+    closeExpandedEditor();
+    workspace = normalizeWorkspace(merged.workspace);
+    workspaceBase = clone(remote.workspace);
+    workspaceETag = remote.etag;
+    workspaceConflict = null;
+    workspaceGeneration++;
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    if (!resolveActiveItem()) workspace.activeItem = workspace.templates[0]
+      ? { kind: 'template', id: workspace.templates[0].id }
+      : (workspace.workingCopies[0] ? { kind: 'copy', id: workspace.workingCopies[0].id } : null);
+    undoReplacement = null;
+    clearSavedSelection();
+    closeResult();
+    render();
+    persistNow().catch(() => toast('合并内容已保留，保存未成功，请重试。'));
+  };
+}
+
 function enqueueSave(snapshot) {
+  const generation = workspaceGeneration;
   saveChain = saveChain.catch(() => undefined).then(async () => {
+    if (workspaceConflict) {
+      setTimeout(showWorkspaceConflict, 0);
+      throw new Error('请先处理工作台保存冲突。');
+    }
+    if (generation !== workspaceGeneration) throw new Error('工作台内容已合并或重新加载，请重试当前操作。');
+    if (!workspaceETag) throw new Error('尚未取得工作台版本，请重新加载后保存。');
     setStatus('保存中...');
     const response = await fetch(WORKSPACE_API, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'If-Match': workspaceETag },
       body: snapshot,
       signal: AbortSignal.timeout(WORKSPACE_TIMEOUT_MS),
     });
+    if (response.status === 409) {
+      workspaceConflict = await fetchWorkspaceSnapshot();
+      clearTimeout(saveTimer);
+      saveTimer = null;
+      setTimeout(showWorkspaceConflict, 0);
+      throw new Error('工作台有新修改，请合并后保存。');
+    }
     if (!response.ok) {
       const payload = await response.json().catch(() => ({}));
       throw new Error(payload.message || '保存失败（' + response.status + '）');
     }
+    const etag = response.headers.get('ETag');
+    if (!etag) throw new Error('保存结果缺少版本信息，本页内容已保留，请重试。');
+    workspaceETag = etag;
+    workspaceBase = JSON.parse(snapshot);
     if (snapshot === snapshotWorkspace() && !saveTimer) setStatus('已保存', 'ok');
     else setStatus('待保存');
   }).catch((error) => {
     console.error('[PromptBoard] Failed to save workspace:', error);
-    setStatus('保存失败', 'err');
+    setStatus(workspaceConflict ? '有冲突，点击处理' : '保存失败', 'err');
     throw error;
   });
   return saveChain;
@@ -572,12 +704,13 @@ async function loadWorkspace() {
   closeExpandedEditor();
   setStatus('加载中...');
   try {
-    const response = await fetch(WORKSPACE_API, { signal: AbortSignal.timeout(WORKSPACE_TIMEOUT_MS) });
-    if (!response.ok) {
-      const payload = await response.json().catch(() => ({}));
-      throw new Error(payload.message || '加载失败（' + response.status + '）');
-    }
-    workspace = normalizeWorkspace(await response.json());
+    const loaded = await fetchWorkspaceSnapshot();
+    workspace = loaded.workspace;
+    workspaceBase = clone(workspace);
+    workspaceETag = loaded.etag;
+    workspaceConflict = null;
+    workspaceGeneration++;
+    saveTimer = null;
     workspaceLoaded = true;
     copyManagement = false;
     selectedCopyIds.clear();
@@ -1751,6 +1884,12 @@ window.addEventListener('resize', () => { syncViewport(); updateMobileFields(); 
 window.visualViewport?.addEventListener('resize', syncViewport);
 window.visualViewport?.addEventListener('scroll', syncViewport);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && saveTimer) persistNow().catch(() => undefined); });
+window.addEventListener('beforeunload', event => {
+  if (workspaceLoaded && (templateDraft || workspaceConflict || snapshotWorkspace() !== JSON.stringify(workspaceBase))) {
+    event.preventDefault();
+    event.returnValue = '';
+  }
+});
 syncViewport();
 
 loadWorkspace();

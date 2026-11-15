@@ -23,7 +23,7 @@ const workspace = {
 }
 
 const loadGoalBoard = async (
-  fetchMock: ReturnType<typeof vi.fn>,
+  fetchMock: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
   isReady = () => expect(document.querySelectorAll('.expand-editor')).toHaveLength(3),
 ) => {
   const script = goalBoardHtml.match(/<script>([\s\S]*)<\/script>/)?.[1]
@@ -32,7 +32,13 @@ const loadGoalBoard = async (
   document.open()
   document.write(goalBoardHtml.replace(/<script>[\s\S]*<\/script>/, ''))
   document.close()
-  vi.stubGlobal('fetch', fetchMock)
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const response: Response = await fetchMock(input, init)
+    if (String(input) === '/api/goal-workspace' && response.ok && !response.headers.has('ETag')) {
+      response.headers.set('ETag', '"fixture-version"')
+    }
+    return response
+  })
   window.eval(script)
 
   await waitFor(isReady)
@@ -129,6 +135,139 @@ describe('Goal 工作台编辑入口', () => {
     })
     expect(document.getElementById('copy-body')).toHaveValue('完整 Goal 正文')
     expect(document.getElementById('dump-goal')).toBeEnabled()
+  })
+})
+
+const createVersionedWorkspaceServer = (initial: object = workspace) => {
+  let saved = JSON.parse(JSON.stringify(initial))
+  let revision = 1
+  const writes: object[] = []
+  const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === 'POST') {
+      if (new Headers(init.headers).get('If-Match') !== `"${revision}"`) {
+        return new Response(JSON.stringify({ error: 'workspace_conflict' }), { status: 409 })
+      }
+      saved = JSON.parse(String(init.body))
+      writes.push(saved)
+      revision++
+      return new Response(JSON.stringify({ success: true }), { headers: { ETag: `"${revision}"` } })
+    }
+    return new Response(JSON.stringify(saved), { headers: { ETag: `"${revision}"` } })
+  })
+  return {
+    fetchMock,
+    writes,
+    saved: () => saved,
+    update: (change: (value: typeof workspace) => void) => { change(saved); revision++ },
+  }
+}
+
+describe('工作台保存冲突保护', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+  it('旧页面不能覆盖服务器更新，不同位置的修改合并后一起保存', async () => {
+    const server = createVersionedWorkspaceServer()
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await loadGoalBoard(server.fetchMock)
+    server.update(value => { value.workingCopies[0].body = 'Agent 更新的正文' })
+    fireEvent.input(document.querySelector('textarea[aria-label="TEST_ENV 的值"]')!, { target: { value: 'PPE' } })
+    fireEvent.click(document.getElementById('status')!)
+    await waitFor(() => expect(document.getElementById('merge-workspace')).toBeEnabled())
+    expect(server.saved().workingCopies[0].body).toBe('Agent 更新的正文')
+    expect(server.saved().workingCopies[0].variables[0].value).toBe('BOECN')
+    expect(document.querySelector('textarea[aria-label="TEST_ENV 的值"]')).toHaveValue('PPE')
+    fireEvent.click(document.getElementById('merge-workspace')!)
+    await waitFor(() => expect(document.getElementById('status')).toHaveTextContent('已保存'))
+    expect(server.saved().workingCopies[0]).toMatchObject({
+      body: 'Agent 更新的正文', variables: [{ name: 'TEST_ENV', value: 'PPE' }, { name: 'TEST_HINTS', value: '大段测试内容' }],
+    })
+    expect(server.saved().workingCopies[0].contentRevision).toBeGreaterThan(1)
+    expect(server.writes).toHaveLength(1)
+  })
+
+  it('同一正文发生冲突时逐项选择，其他服务器修改仍然保留', async () => {
+    const server = createVersionedWorkspaceServer()
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await loadGoalBoard(server.fetchMock)
+    server.update(value => {
+      value.workingCopies[0].body = '服务器正文'
+      value.workingCopies[0].variables[1].value = '服务器更新的参考'
+    })
+    fireEvent.input(document.getElementById('copy-body')!, { target: { value: '本页正文' } })
+    fireEvent.click(document.getElementById('status')!)
+    await waitFor(() => expect(document.getElementById('merge-workspace')).toBeDisabled())
+    expect(document.getElementById('result-content')).toHaveTextContent('本页正文')
+    expect(document.getElementById('result-content')).toHaveTextContent('服务器正文')
+    fireEvent.click(document.querySelector('input[name="conflict-0"][value="local"]')!)
+    fireEvent.click(document.getElementById('merge-workspace')!)
+    await waitFor(() => expect(server.saved().workingCopies[0].body).toBe('本页正文'))
+    expect(server.saved().workingCopies[0].variables[1].value).toBe('服务器更新的参考')
+  })
+
+  it('删除与编辑冲突不会自动复活副本，选择服务器后保留删除', async () => {
+    const server = createVersionedWorkspaceServer()
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await loadGoalBoard(server.fetchMock)
+    server.update(value => { value.workingCopies = [] })
+    fireEvent.input(document.getElementById('copy-body')!, { target: { value: '仍在编辑的正文' } })
+    fireEvent.click(document.getElementById('status')!)
+    await waitFor(() => expect(document.querySelector('input[name="conflict-0"][value="remote"]')).not.toBeNull())
+    expect(server.saved().workingCopies).toHaveLength(0)
+    fireEvent.click(document.querySelector('input[name="conflict-0"][value="remote"]')!)
+    fireEvent.click(document.getElementById('merge-workspace')!)
+    await waitFor(() => expect(document.getElementById('status')).toHaveTextContent('已保存'))
+    expect(server.saved().workingCopies).toHaveLength(0)
+    expect(server.saved().activeItem).toBeNull()
+    expect(document.getElementById('detail')).toHaveTextContent('暂无 Goal 分组')
+  })
+
+  it('母版尚在编辑时保留草稿，完成编辑后再选择冲突内容', async () => {
+    const server = createVersionedWorkspaceServer({ ...templateWorkspace, activeItem: { kind: 'template', id: 'template-meta' } })
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await loadGoalBoard(server.fetchMock, () => expect(document.getElementById('edit-template')).not.toBeNull())
+    fireEvent.click(document.getElementById('edit-template')!)
+    fireEvent.input(document.getElementById('template-body')!, { target: { value: '尚未保存的母版草稿' } })
+    server.update(() => { server.saved().templates[0].body = 'Agent 更新的母版' })
+    fireEvent.click(document.getElementById('status')!)
+    await waitFor(() => expect(document.getElementById('result-content')).toHaveTextContent('本页母版编辑仍保留'))
+    expect(document.getElementById('template-body')).toHaveValue('尚未保存的母版草稿')
+    expect(server.saved().templates[0].body).toBe('Agent 更新的母版')
+    fireEvent.click(document.getElementById('close-result')!)
+    fireEvent.click(document.getElementById('save-template')!)
+    await waitFor(() => expect(document.querySelector('input[name="conflict-0"][value="local"]')).not.toBeNull())
+    fireEvent.click(document.querySelector('input[name="conflict-0"][value="local"]')!)
+    fireEvent.click(document.getElementById('merge-workspace')!)
+    await waitFor(() => expect(server.saved().templates[0].body).toBe('尚未保存的母版草稿'))
+    expect(server.saved().workingCopies).toEqual(templateWorkspace.workingCopies)
+  })
+
+  it('冲突返回前的新输入会保留，排队旧快照不会绕过冲突保护', async () => {
+    const server = createVersionedWorkspaceServer()
+    let finishPost: ((response: Response) => void) | undefined
+    let holdFirst = true
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'POST' && holdFirst) {
+        holdFirst = false
+        return new Promise<Response>(resolve => { finishPost = resolve })
+      }
+      return server.fetchMock(input, init)
+    })
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await loadGoalBoard(fetchMock)
+    server.update(value => { value.workingCopies[0].body = '服务器正文' })
+    fireEvent.input(document.querySelector('textarea[aria-label="TEST_ENV 的值"]')!, { target: { value: 'PPE-1' } })
+    fireEvent.click(document.getElementById('status')!)
+    await waitFor(() => expect(finishPost).toBeDefined())
+    fireEvent.input(document.querySelector('textarea[aria-label="TEST_ENV 的值"]')!, { target: { value: 'PPE-最新' } })
+    fireEvent.click(document.getElementById('status')!)
+    finishPost?.(new Response('{}', { status: 409 }))
+    await waitFor(() => expect(document.getElementById('merge-workspace')).toBeEnabled())
+    expect(server.writes).toHaveLength(0)
+    fireEvent.click(document.getElementById('merge-workspace')!)
+    await waitFor(() => expect(document.getElementById('status')).toHaveTextContent('已保存'))
+    expect(server.saved().workingCopies[0].variables[0].value).toBe('PPE-最新')
+    expect(server.saved().workingCopies[0].body).toBe('服务器正文')
+    expect(server.writes).toHaveLength(1)
   })
 })
 
