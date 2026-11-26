@@ -29,6 +29,15 @@ describe('toolbar combo integration', () => {
   })
   afterEach(cleanup)
 
+  it('sends Shift+Left directly from both toolbar layouts', async () => {
+    await act(async () => { render(<Toolbar />) })
+    const shiftLeft = { key: 'ArrowLeft', modifiers: { shift: true, ctrl: false, alt: false } }
+    fireEvent.click(screen.getByRole('button', { name: '⇧←' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse toolbar' }))
+    fireEvent.click(screen.getByRole('button', { name: '⇧←' }))
+    expect(sendKeystroke.mock.calls).toEqual([[shiftLeft], [shiftLeft]])
+  })
+
   it('replaces the ordinary keyboard and restores it when returning', async () => {
     await act(async () => { render(<Toolbar />) })
     expect(screen.queryByRole('region', { name: '组合键面板' })).not.toBeInTheDocument()

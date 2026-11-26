@@ -13,7 +13,7 @@ import { requestSignal } from '../utils/network-quality'
 const hapticTap = () => { try { navigator.vibrate?.(8) } catch {} }
 
 export const Toolbar: React.FC = () => {
-  const { sendKey, sendInput, submitText, connectionState, mux, paneId, clientTty } = useTerminal()
+  const { sendKey, sendKeystroke, sendInput, submitText, connectionState, mux, paneId, clientTty } = useTerminal()
   const { currentTmuxSession } = useServerEvents()
   const [isComboOpen, setIsComboOpen] = useState(false)
   const { config, ready: configReady, status: configStatus, update: persistConfig, retry: retryConfig } = useUserConfig()
@@ -61,6 +61,11 @@ export const Toolbar: React.FC = () => {
   const k = (key: Parameters<typeof sendKey>[0]) => {
     hapticTap()
     sendKey(key)
+  }
+
+  const sendShiftLeft = () => {
+    hapticTap()
+    sendKeystroke({ key: 'ArrowLeft', modifiers: { shift: true, ctrl: false, alt: false } })
   }
 
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -175,6 +180,7 @@ export const Toolbar: React.FC = () => {
 
                 <div className="flex items-center gap-1.5 justify-end">
                   <button type="button" aria-expanded={isComboOpen} aria-controls="combo-key-panel" onClick={() => setIsComboOpen(value => !value)} onMouseDown={event => event.preventDefault()} className={`${btnBase} mr-auto px-2 text-xs ${isComboOpen ? 'border-accent-blue text-accent-blue' : 'bg-bg-tertiary text-text-secondary'}`}>组合键</button>
+                  <K label="⇧←" onClick={sendShiftLeft} />
                   <K label="←" onClick={() => k('ARROW_LEFT')} />
                   <K label="↓" onClick={() => k('ARROW_DOWN')} />
                   <K label="→" onClick={() => k('ARROW_RIGHT')} />
@@ -190,6 +196,7 @@ export const Toolbar: React.FC = () => {
                 <K label="^C" onClick={() => k('CTRL_C')} className="text-accent-red" />
                 <K label="↑" onClick={() => k('ARROW_UP')} />
                 <K label="↓" onClick={() => k('ARROW_DOWN')} />
+                <K label="⇧←" onClick={sendShiftLeft} />
                 <K label="←" onClick={() => k('ARROW_LEFT')} />
                 <K label="→" onClick={() => k('ARROW_RIGHT')} />
                 <button type="button" aria-expanded={isComboOpen} aria-controls="combo-key-panel" onClick={() => setIsComboOpen(value => !value)} onMouseDown={event => event.preventDefault()} className={`${btnBase} px-2 text-xs ${isComboOpen ? 'border-accent-blue text-accent-blue' : 'bg-bg-tertiary text-text-secondary'}`}>组合键</button>
