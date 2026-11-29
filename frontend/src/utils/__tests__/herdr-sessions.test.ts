@@ -183,11 +183,12 @@ describe('herdr sidebar helpers', () => {
   it('writes dispatch instructions that target the terminal address and shorten the home folder', () => {
     const [workspace] = buildHerdrTree({
       workspaces: [{ workspace_id: 'w1', label: 'alpha' }],
-      panes: [{ pane_id: 'w1:p1', workspace_id: 'w1', agent: 'claude', foreground_cwd: '/data00/home/me/work', label: 'Fix' }],
-      agents: [{ pane_id: 'w1:p1', agent: 'claude', name: 'claude-2' }],
+      panes: [{ pane_id: 't18', workspace_id: 'w1', agent: 'claude', foreground_cwd: '/data00/home/me/work', label: 'Fix' }],
+      agents: [{ pane_id: 't18', agent: 'claude', name: 'claude-2' }],
     })
     const text = herdrDispatchInstructions(workspace.tabs[0].head)
-    expect(text).toContain('agent w1:p1（claude「Fix」，目录 ~/work）')
-    expect(text).toContain('`hc read w1:p1`')
+    expect(text).toContain('agent t18（claude「Fix」，目录 ~/work）')
+    expect(text).toContain('在目标终端所在机器执行')
+    expect(text).toContain('`hc read t18`')
   })
 })

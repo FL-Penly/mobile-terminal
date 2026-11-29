@@ -193,20 +193,20 @@ describe('TmuxSidebar', () => {
     panes: [
       { pane_id: 'w9:p1', workspace_id: 'w9', tab_id: 'w9:t1', terminal_title_stripped: 'me@host:/work/shells' },
       { pane_id: 'w9:p2', workspace_id: 'w9', tab_id: 'w9:t2', terminal_title_stripped: 'me@host:/work/shells', focused: true },
-      { pane_id: 'w3:p1', workspace_id: 'w3', tab_id: 'w3:t1', agent: 'claude', foreground_cwd: '/home/me/work/rust-terminal' },
-      { pane_id: 'w3:p2', workspace_id: 'w3', tab_id: 'w3:t2', terminal_title_stripped: 'tail -f' },
+      { pane_id: 't18', workspace_id: 'w3', tab_id: 'w3:t1', agent: 'claude', foreground_cwd: '/home/me/work/rust-terminal' },
+      { pane_id: 't19', workspace_id: 'w3', tab_id: 'w3:t2', terminal_title_stripped: 'tail -f' },
       { pane_id: 'w3:p3', workspace_id: 'w3', tab_id: 'w3:t2', terminal_title_stripped: 'htop' },
       { pane_id: 'w1:p1', workspace_id: 'w1', tab_id: 'w1:t1', agent: 'codex' },
     ],
     agents: [
-      { pane_id: 'w3:p1', agent: 'claude', agent_status: 'working', name: 'claude-2', terminal_title_stripped: 'Fix the sidebar' },
+      { pane_id: 't18', agent: 'claude', agent_status: 'working', name: 'claude-2', terminal_title_stripped: 'Fix the sidebar' },
       { pane_id: 'w1:p1', agent: 'codex', agent_status: 'blocked' },
     ],
   }
 
   it('lists Herdr workspaces in Herdr order, tabs as rows, and terminal-only workspaces folded at the bottom', async () => {
     const user = userEvent.setup()
-    mockHerdr(() => herdrFleet, { '/api/herdr/long-run': () => json({ panes: { 'w3:p1': 600000 } }) })
+    mockHerdr(() => herdrFleet, { '/api/herdr/long-run': () => json({ panes: { 't18': 600000 } }) })
     await openHerdr(user)
 
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/herdr/list', expect.objectContaining({ signal: expect.any(AbortSignal) })))
@@ -253,8 +253,8 @@ describe('TmuxSidebar', () => {
 
     expect(firstPane.closest('button')).not.toBeDisabled()
     expect(screen.getByText('logs').closest('button')).toHaveAttribute('aria-busy', 'true')
-    expect(switchTerminal).toHaveBeenNthCalledWith(1, 'herdr', 'w3:p1')
-    expect(switchTerminal).toHaveBeenNthCalledWith(2, 'herdr', 'w3:p2')
+    expect(switchTerminal).toHaveBeenNthCalledWith(1, 'herdr', 't18')
+    expect(switchTerminal).toHaveBeenNthCalledWith(2, 'herdr', 't19')
     expect(fetchMock.mock.calls.filter(([input]) => String(input).startsWith('/api/herdr/focus')).length).toBe(0)
   })
 
@@ -269,7 +269,7 @@ describe('TmuxSidebar', () => {
     expect(screen.queryByPlaceholderText(/Tab name/)).not.toBeInTheDocument()
   })
 
-  it('copies a pane id, agent name, and dispatch text from the row menu', async () => {
+  it('copies local terminal IDs and agent dispatch instructions from the row menu', async () => {
     const user = userEvent.setup()
     mockHerdr(() => herdrFleet)
     await openHerdr(user)
@@ -277,22 +277,21 @@ describe('TmuxSidebar', () => {
 
     fireEvent.contextMenu(row, { clientX: 20, clientY: 30 })
     const menu = screen.getByRole('menu', { name: 'Fix the sidebar' })
-    expect(menu).toHaveTextContent('w3:p1')
+    expect(menu).toHaveTextContent('t18')
     expect(menu).toHaveTextContent('claude-2')
-    await user.click(screen.getByRole('menuitem', { name: /复制窗格 ID/ }))
-    expect(await navigator.clipboard.readText()).toBe('w3:p1')
-    expect(screen.getByRole('status')).toHaveTextContent('已复制窗格 ID')
-
-    await user.click(screen.getByLabelText('Actions for w3:p1'))
-    await user.click(screen.getByRole('menuitem', { name: '复制派活命令' }))
-    expect(await navigator.clipboard.readText()).toBe('hc send --wait w3:p1 "这里写任务"')
-
-    await user.click(screen.getByLabelText('Actions for w3:p1'))
-    await user.click(screen.getByRole('menuitem', { name: '复制派活说明（贴给其他 agent）' }))
-    expect(await navigator.clipboard.readText()).toContain('hc get w3:p1')
-
-    await user.click(screen.getByLabelText('Actions for w3:p2'))
     expect(screen.queryByRole('menuitem', { name: '复制派活命令' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('menuitem', { name: /复制终端 ID/ }))
+    expect(await navigator.clipboard.readText()).toBe('t18')
+    expect(screen.getByRole('status')).toHaveTextContent('已复制终端 ID')
+
+    await user.click(screen.getByLabelText('Actions for t18'))
+    await user.click(screen.getByRole('menuitem', { name: '复制派活说明（贴给其他 agent）' }))
+    expect(await navigator.clipboard.readText()).toContain('hc get t18')
+
+    await user.click(screen.getByLabelText('Actions for t19'))
+    expect(screen.queryByRole('menuitem', { name: /复制派活说明/ })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('menuitem', { name: /复制终端 ID/ }))
+    expect(await navigator.clipboard.readText()).toBe('t19')
   })
 
   it('writes tab and workspace moves back to Herdr', async () => {
@@ -300,7 +299,7 @@ describe('TmuxSidebar', () => {
     const fetchMock = mockHerdr(() => herdrFleet, { '/api/herdr/move': () => json({ success: true }) })
     await openHerdr(user)
 
-    await user.click(await screen.findByLabelText('Actions for w3:p2'))
+    await user.click(await screen.findByLabelText('Actions for t19'))
     await user.click(screen.getByRole('menuitem', { name: '标签页上移' }))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/herdr/move?tab=w3%3At2&index=0', expect.anything()))
 
@@ -324,10 +323,10 @@ describe('TmuxSidebar', () => {
         { tab_id: 'w3:t2', workspace_id: 'w3', label: labels['w3:t2'] },
       ],
       panes: [
-        { pane_id: 'w3:p1', workspace_id: 'w3', tab_id: 'w3:t1', agent: 'claude', title: 'Clean git state' },
-        { pane_id: 'w3:p2', workspace_id: 'w3', tab_id: 'w3:t2', terminal_title_stripped: 'tail -f' },
+        { pane_id: 't18', workspace_id: 'w3', tab_id: 'w3:t1', agent: 'claude', title: 'Clean git state' },
+        { pane_id: 't19', workspace_id: 'w3', tab_id: 'w3:t2', terminal_title_stripped: 'tail -f' },
       ],
-      agents: [{ pane_id: 'w3:p1', agent: 'claude', agent_status: 'idle' }],
+      agents: [{ pane_id: 't18', agent: 'claude', agent_status: 'idle' }],
     }), {
       '/api/herdr/rename': (_url, init) => {
         const body = JSON.parse(String(init?.body)) as { kind: string; id: string; label: string }
@@ -349,7 +348,7 @@ describe('TmuxSidebar', () => {
     expect(await screen.findByText('Clean git state')).toBeInTheDocument()
     expect(screen.getByText('logs')).toBeInTheDocument()
 
-    await user.type(screen.getByPlaceholderText('Search workspaces or panes'), 'w3:p2')
+    await user.type(screen.getByPlaceholderText('Search workspaces or panes'), 't19')
     expect(screen.getByText('logs')).toBeInTheDocument()
     expect(screen.queryByText('Clean git state')).not.toBeInTheDocument()
     await user.clear(screen.getByPlaceholderText('Search workspaces or panes'))
@@ -363,7 +362,7 @@ describe('TmuxSidebar', () => {
     await user.type(workspaceInput, 'api{Enter}')
     expect(await screen.findByText('api')).toBeInTheDocument()
 
-    await user.click(screen.getByLabelText('Actions for w3:p1'))
+    await user.click(screen.getByLabelText('Actions for t18'))
     await user.click(screen.getByRole('menuitem', { name: '重命名标签页' }))
     await settleRenameModal()
     const tabInput = screen.getByRole('textbox', { name: 'Tab name' })
@@ -378,7 +377,7 @@ describe('TmuxSidebar', () => {
       { kind: 'tab', id: 'w3:t1', label: 'deploy' },
     ])
     await user.click(screen.getByText('deploy'))
-    expect(switchTerminal).toHaveBeenCalledWith('herdr', 'w3:p1')
+    expect(switchTerminal).toHaveBeenCalledWith('herdr', 't18')
   })
 
   it('keeps the typed Herdr name after a failed rename, blocks double submit, and retries', async () => {
@@ -389,7 +388,7 @@ describe('TmuxSidebar', () => {
       () => new Promise(resolve => { rejectFirst = resolve }),
     ])
     await openHerdr(user)
-    await user.click(await screen.findByLabelText('Actions for w3:p2'))
+    await user.click(await screen.findByLabelText('Actions for t19'))
     await user.click(screen.getByRole('menuitem', { name: '重命名标签页' }))
     await settleRenameModal()
     const input = screen.getByRole('textbox', { name: 'Tab name' })
@@ -417,11 +416,11 @@ describe('TmuxSidebar', () => {
     const user = userEvent.setup()
     const fetchMock = mockHerdr(() => herdrFleet)
     await openHerdr(user)
-    await user.click(await screen.findByLabelText('Actions for w3:p2'))
+    await user.click(await screen.findByLabelText('Actions for t19'))
     await user.click(screen.getByRole('menuitem', { name: '关闭窗格' }))
     expect(fetchMock.mock.calls.some(([input]) => String(input).startsWith('/api/herdr/close'))).toBe(false)
     await user.click(screen.getByRole('button', { name: '确认关闭' }))
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/herdr/close?pane=w3%3Ap2', expect.anything()))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/herdr/close?pane=t19', expect.anything()))
   })
 
   it('shows an actionable Herdr unavailable state', async () => {

@@ -273,11 +273,8 @@ export const herdrMoveBoundary = (ids: string[], id: string, targetId: string, a
   return boundary === from || boundary === from + 1 ? null : boundary
 }
 
-export const herdrDispatchCommand = (target: string) =>
-  `hc send --wait ${target} "这里写任务"`
-
 export const herdrDispatchInstructions = (pane: HerdrTreePane) => {
   const target = pane.paneId
   const who = `${pane.agent ?? 'agent'}「${pane.title}」，目录 ${shortenHome(pane.cwd)}`
-  return `把任务派给 herdr 里的 agent ${target}（${who}）：先用 \`hc get ${target}\` 确认它空闲，再用 \`hc send --wait ${target} "<任务>"\` 发过去，完成后用 \`hc read ${target}\` 看结果。详细用法见 \`hc --skill\`。`
+  return `把任务派给 herdr 里的 agent ${target}（${who}）。请在目标终端所在机器执行：先用 \`hc get ${target}\` 确认它空闲，再用 \`hc send --wait ${target} "<任务>"\` 发过去，完成后用 \`hc read ${target}\` 看结果。详细用法见 \`hc --skill\`。`
 }

@@ -5,7 +5,6 @@ import { copyTextToClipboard } from '../utils/dump-file'
 import {
   buildHerdrTree,
   compactWindowLabel,
-  herdrDispatchCommand,
   herdrDispatchInstructions,
   herdrMoveBoundary,
   type HerdrListPayload,
@@ -274,17 +273,15 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
       ]
     }
     const { pane, tab, head, workspace } = target
-    const dispatchTarget = pane.paneId
     const tabs = workspace.tabs.filter(candidate => candidate.tabId)
     const index = tabs.findIndex(candidate => candidate.tabId === tab.tabId)
     const above = head && tab.tabId ? tabs[index - 1]?.tabId : undefined
     const below = head && tab.tabId ? tabs[index + 1]?.tabId : undefined
     const tabId = tab.tabId
     return [
-      { id: 'copy-id', label: '复制窗格 ID', hint: pane.paneId, run: () => { void copy(pane.paneId, '已复制窗格 ID') } },
+      { id: 'copy-id', label: '复制终端 ID', hint: pane.paneId, run: () => { void copy(pane.paneId, '已复制终端 ID') } },
       ...(pane.agentName ? [{ id: 'copy-name', label: '复制名字', hint: pane.agentName, run: () => { void copy(pane.agentName ?? '', '已复制名字') } }] : []),
       ...(pane.agent ? [
-        { id: 'copy-dispatch', label: '复制派活命令', run: () => { void copy(herdrDispatchCommand(dispatchTarget), '已复制派活命令') } },
         { id: 'copy-instructions', label: '复制派活说明（贴给其他 agent）', run: () => { void copy(herdrDispatchInstructions(pane), '已复制派活说明，贴给另一个会话就行') } },
       ] : []),
       ...(above && tabId ? [{ id: 'move-up', label: '标签页上移', divider: true, run: () => move('tab', tabId, above, false) }] : []),
