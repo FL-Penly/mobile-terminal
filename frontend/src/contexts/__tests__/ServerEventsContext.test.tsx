@@ -58,19 +58,18 @@ describe('ServerEventsProvider', () => {
     }
     render(<ServerEventsProvider><ModesProbe /></ServerEventsProvider>)
     await act(async () => { await Promise.resolve() })
-    const sendSnapshot = (revision: number, lensChat = false) => act(() => {
+    const sendSnapshot = (revision: number, turn = 1) => act(() => {
       EventSourceMock.instances[0].onmessage?.(new MessageEvent('message', { data: JSON.stringify({
-        herdr: { panes: [{ pane_id: 'w4:p1', workspace_id: 'w4', revision, lens_chat: lensChat }] },
+        herdr: { panes: [{ pane_id: 'w4:p1', workspace_id: 'w4', revision, agent: "codex", turn }] },
       }) }))
     })
     sendSnapshot(1)
     const initialRenders = rendered.mock.calls.length
     for (let revision = 2; revision <= 21; revision++) sendSnapshot(revision)
     expect(rendered).toHaveBeenCalledTimes(initialRenders)
-    sendSnapshot(22, true)
+    sendSnapshot(22, 2)
     expect(rendered).toHaveBeenCalledTimes(initialRenders + 1)
-    expect(screen.getByTestId('modes')).toHaveTextContent('"lensChat":true')
-    expect(screen.getByTestId('modes')).toHaveTextContent('"tuiActive":true')
+    expect(screen.getByTestId('modes')).toHaveTextContent('"turn":2')
   })
 
   it('handles an empty snapshot, falls back to polling, and reconnects SSE', async () => {

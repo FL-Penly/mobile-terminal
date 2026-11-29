@@ -36,7 +36,10 @@ if(prior)results.resumed_from=args.resume;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 let probeNumber = 0;
 const runTag = Date.now().toString(36).slice(-4);
-function cli(...args) { return execFileSync('herdr', ['--session','mtbench',...args], {encoding:'utf8',timeout:10000}); }
+function hc(...args) {
+  if (!manifest.core_env?.HC_SOCKET) throw Error('Missing isolated core; rerun setup')
+  return execFileSync('hc',args,{encoding:'utf8',timeout:10000,env:{...process.env,...manifest.core_env}})
+}
 function save() { fs.writeFileSync(output, JSON.stringify(results,null,2)); }
 async function api(route,method='GET',body) {
   const response=await fetch(`http://127.0.0.1:8474${route}`, {method,headers:{'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(3000)});
@@ -76,17 +79,17 @@ process.on('SIGINT',()=>{stopping=true;void browser.close();});
 async function waitForShell(pane) {
   const deadline=Date.now()+5000;
   while(Date.now()<deadline) {
-    const info=JSON.parse(cli('pane','process-info','--pane',pane)).result.process_info;
-    if(info.foreground_process_group_id===info.shell_pid) { await delay(100);return; }
+    const info=JSON.parse(hc('get',pane));
+    if(info.foreground?.pid===info.pid) { await delay(100);return; }
     await delay(50);
   }
   throw new Error(`Pane ${pane} did not return to its shell`);
 }
 async function newPage(port,profile) {
   const pane=manifest.panes[String(port)];
-  cli('pane','send-keys',pane,'ctrl+c');
+  hc('keys',pane,'ctrl+c');
   await waitForShell(pane);
-  cli('pane','run',pane,"printf '\\033[2J\\033[HMT BENCH READY\\n'");
+  hc('send',pane,"printf '\\033[2J\\033[HMT BENCH READY\\n'");
   await setProfile(port,profile);
   const context=await browser.newContext({serviceWorkers:'block',viewport:{width:390,height:844}});
   await context.addInitScript(() => {
@@ -137,7 +140,7 @@ async function newPage(port,profile) {
 }
 async function startSim(run,rate=100) {
   const since=Date.now();
-  cli('pane','run',run.pane,`python3 '${path.join(here,'agent-sim.py').replaceAll("'", "'\\''")}' --rate ${rate}`);
+  hc('send',run.pane,`python3 '${path.join(here,'agent-sim.py').replaceAll("'", "'\\''")}' --rate ${rate}`);
   await run.page.waitForFunction(since=>window.__bench.ready>=since,since,{timeout:30000});
 }
 async function echo(run,timeout=30000) {
@@ -205,7 +208,7 @@ async function scenario(port,profile,scene) {
       const samples=[];
       for(let i=0;i<5;i++) {
         await delay(5000);samples.push(await stopSim(run));
-        if(i<4){if(samples.at(-1).timeout)cli('pane','send-keys',run.pane,'ctrl+c');await startSim(run);}
+        if(i<4){if(samples.at(-1).timeout)hc('keys',run.pane,'ctrl+c');await startSim(run);}
       }
       return stats(samples);
     }
@@ -240,7 +243,7 @@ async function scenario(port,profile,scene) {
     if(run){
       results.lastTraffic=run.traffic;
       await run.context.close();
-      cli('pane','send-keys',run.pane,'ctrl+c');
+      hc('keys',run.pane,'ctrl+c');
     }
     try { await api(`/proxies/mt${port}`,'DELETE'); } catch(error) { console.error('proxy cleanup failed',error.message); }
   }

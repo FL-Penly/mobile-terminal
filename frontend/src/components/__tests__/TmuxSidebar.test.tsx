@@ -285,11 +285,11 @@ describe('TmuxSidebar', () => {
 
     await user.click(screen.getByLabelText('Actions for w3:p1'))
     await user.click(screen.getByRole('menuitem', { name: '复制派活命令' }))
-    expect(await navigator.clipboard.readText()).toBe('herdr agent prompt claude-2 "这里写任务" --wait --timeout 600000')
+    expect(await navigator.clipboard.readText()).toBe('hc send --wait w3:p1 "这里写任务"')
 
     await user.click(screen.getByLabelText('Actions for w3:p1'))
     await user.click(screen.getByRole('menuitem', { name: '复制派活说明（贴给其他 agent）' }))
-    expect(await navigator.clipboard.readText()).toContain('herdr agent get claude-2')
+    expect(await navigator.clipboard.readText()).toContain('hc get w3:p1')
 
     await user.click(screen.getByLabelText('Actions for w3:p2'))
     expect(screen.queryByRole('menuitem', { name: '复制派活命令' })).not.toBeInTheDocument()

@@ -3,9 +3,8 @@ use flate2::{write::DeflateEncoder, Compression};
 use serde_json::json;
 
 use std::{
-    collections::VecDeque,
     io::Write,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -31,7 +30,7 @@ pub enum LinkMode {
 pub struct Features {
     pub heartbeat: bool,
     pub deflate: bool,
-    pub flow: bool,
+
     /// Echo client `ping` controls as `pong` so the client can measure the
     /// round trip of the terminal link itself, including output queueing.
     pub rtt: bool,
@@ -42,7 +41,7 @@ pub fn negotiate(requested: &[String], mode: LinkMode) -> Features {
     Features {
         heartbeat: mode == LinkMode::Herdr && has("heartbeat"),
         deflate: has("deflate"),
-        flow: mode == LinkMode::Herdr && has("flow"),
+
         rtt: has("rtt"),
     }
 }
@@ -57,7 +56,7 @@ pub fn hello_frame(features: &Features) -> Option<Bytes> {
     let accepted: Vec<_> = [
         ("heartbeat", features.heartbeat),
         ("deflate", features.deflate),
-        ("flow", features.flow),
+
         ("rtt", features.rtt),
     ]
     .into_iter()
@@ -80,10 +79,6 @@ pub fn parse_ping(payload: &[u8]) -> Option<u64> {
 
 pub fn pong_frame(id: u64) -> Bytes {
     control_frame(json!({"type": "pong", "id": id}))
-}
-
-pub fn closed_frame(reason: &str) -> Bytes {
-    control_frame(json!({"type": "closed", "reason": reason, "retry": false}))
 }
 
 // ─── Streaming output encoder ──────────────────────────────────────────────
@@ -116,145 +111,6 @@ impl OutputEncoder {
     }
 }
 
-// ─── Application acknowledgement window ────────────────────────────────────
-
-pub const FLOW_WINDOW_BYTES: u64 = 16 * 1024;
-pub const FLOW_MAX_LAG: Duration = Duration::from_millis(2500);
-pub const FLOW_MIN_LAG_BYTES: u64 = 2 * 1024;
-pub const FLOW_RESUME_BYTES: u64 = 8 * 1024;
-pub const KEYFRAME_RETRY_INTERVAL: Duration = Duration::from_secs(2);
-pub const KEYFRAME_GIVE_UP: Duration = Duration::from_secs(10);
-pub const FLOW_TICK_INTERVAL: Duration = Duration::from_millis(500);
-
-pub fn parse_ack(payload: &[u8]) -> Option<u64> {
-    let value: serde_json::Value = serde_json::from_slice(payload).ok()?;
-    (value.get("type")?.as_str()? == "ack")
-        .then(|| value.get("bytes")?.as_u64())
-        .flatten()
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum GateAction {
-    Send,
-    Drop,
-    None,
-    RequestKeyframe,
-    Close,
-}
-
-struct Skipping {
-    since: Instant,
-    requested_at: Option<Instant>,
-}
-
-pub struct OutputGate {
-    enabled: bool,
-    sent: u64,
-    acked: u64,
-    in_flight: VecDeque<(u64, Instant)>,
-    skipping: Option<Skipping>,
-}
-
-impl OutputGate {
-    pub fn new(enabled: bool) -> Self {
-        Self {
-            enabled,
-            sent: 0,
-            acked: 0,
-            in_flight: VecDeque::new(),
-            skipping: None,
-        }
-    }
-
-    fn pending_bytes(&self) -> u64 {
-        self.sent - self.acked
-    }
-
-    pub fn record_sent(&mut self, len: usize, now: Instant) {
-        if !self.enabled {
-            return;
-        }
-        self.sent += len as u64;
-        self.in_flight.push_back((self.sent, now));
-    }
-
-    pub fn on_frame(&mut self, full: Option<bool>, now: Instant) -> GateAction {
-        if full.is_none() {
-            self.enabled = false;
-            self.skipping = None;
-            self.in_flight.clear();
-        }
-        if !self.enabled {
-            return GateAction::Send;
-        }
-        if self.skipping.is_some() {
-            if full == Some(true) && self.pending_bytes() <= FLOW_RESUME_BYTES {
-                self.skipping = None;
-                return GateAction::Send;
-            }
-            return GateAction::Drop;
-        }
-        let old = self
-            .in_flight
-            .front()
-            .is_some_and(|(_, sent_at)| now.duration_since(*sent_at) >= FLOW_MAX_LAG);
-        if self.pending_bytes() >= FLOW_WINDOW_BYTES
-            || (old && self.pending_bytes() >= FLOW_MIN_LAG_BYTES)
-        {
-            self.skipping = Some(Skipping {
-                since: now,
-                requested_at: None,
-            });
-            return GateAction::Drop;
-        }
-        GateAction::Send
-    }
-
-    pub fn on_ack(&mut self, bytes: u64, now: Instant) -> GateAction {
-        if !self.enabled {
-            return GateAction::None;
-        }
-        self.acked = self.acked.max(bytes.min(self.sent));
-        while self
-            .in_flight
-            .front()
-            .is_some_and(|(end, _)| *end <= self.acked)
-        {
-            self.in_flight.pop_front();
-        }
-        self.request_keyframe(now, false)
-    }
-
-    pub fn on_tick(&mut self, now: Instant) -> GateAction {
-        if self
-            .skipping
-            .as_ref()
-            .is_some_and(|state| now.duration_since(state.since) >= KEYFRAME_GIVE_UP)
-        {
-            return GateAction::Close;
-        }
-        self.request_keyframe(now, true)
-    }
-
-    fn request_keyframe(&mut self, now: Instant, retry: bool) -> GateAction {
-        let ready = self.pending_bytes() <= FLOW_RESUME_BYTES;
-        if let Some(state) = &mut self.skipping {
-            let due = state
-                .requested_at
-                .is_none_or(|last| retry && now.duration_since(last) >= KEYFRAME_RETRY_INTERVAL);
-            if ready && due {
-                state.requested_at = Some(now);
-                return GateAction::RequestKeyframe;
-            }
-        }
-        GateAction::None
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// TESTS
-// ═══════════════════════════════════════════════════════════════════════════
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,7 +130,7 @@ mod tests {
             Features {
                 heartbeat: true,
                 deflate: true,
-                flow: true,
+
                 rtt: false,
             }
         );
@@ -310,12 +166,6 @@ mod tests {
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&pong[1..]).unwrap(),
             json!({"type":"pong", "id":7})
-        );
-        let closed = closed_frame("taken_over");
-        assert_eq!(closed[0], CONTROL_PREFIX);
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&closed[1..]).unwrap(),
-            json!({"type":"closed", "reason":"taken_over", "retry":false})
         );
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&heartbeat_frame()[1..]).unwrap(),
@@ -372,122 +222,5 @@ mod tests {
         }
         let fixture: Vec<String> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(fixture, frames);
-    }
-    #[test]
-    fn parses_only_valid_cumulative_acknowledgements() {
-        assert_eq!(parse_ack(br#"{"type":"ack","bytes":123}"#), Some(123));
-        for payload in [
-            r#"{"type":"ack","bytes":-1}"#,
-            r#"{"type":"ack","bytes":1.5}"#,
-            r#"{"type":"ack","bytes":"1"}"#,
-            r#"{"type":"heartbeat","bytes":1}"#,
-            "null",
-            "oops",
-        ] {
-            assert_eq!(parse_ack(payload.as_bytes()), None);
-        }
-    }
-
-    #[test]
-    fn gate_obeys_window_and_age_boundaries() {
-        let now = Instant::now();
-        for (bytes, age, expected) in [
-            (FLOW_WINDOW_BYTES - 1, Duration::ZERO, GateAction::Send),
-            (FLOW_WINDOW_BYTES, Duration::ZERO, GateAction::Drop),
-            (FLOW_MIN_LAG_BYTES - 1, FLOW_MAX_LAG, GateAction::Send),
-            (
-                FLOW_MIN_LAG_BYTES,
-                FLOW_MAX_LAG - Duration::from_millis(1),
-                GateAction::Send,
-            ),
-            (FLOW_MIN_LAG_BYTES, FLOW_MAX_LAG, GateAction::Drop),
-        ] {
-            let mut gate = OutputGate::new(true);
-            gate.record_sent(bytes as usize, now);
-            assert_eq!(gate.on_frame(Some(false), now + age), expected);
-        }
-    }
-
-    #[test]
-    fn gate_waits_for_ack_then_retries_until_a_full_frame() {
-        let now = Instant::now();
-        let mut gate = OutputGate::new(true);
-        gate.record_sent(FLOW_WINDOW_BYTES as usize, now);
-        assert_eq!(gate.on_frame(Some(false), now), GateAction::Drop);
-        assert_eq!(gate.on_frame(Some(true), now), GateAction::Drop);
-        assert_eq!(gate.on_tick(now), GateAction::None);
-        assert_eq!(
-            gate.on_ack(FLOW_WINDOW_BYTES - FLOW_RESUME_BYTES - 1, now),
-            GateAction::None
-        );
-        assert_eq!(
-            gate.on_ack(FLOW_WINDOW_BYTES - FLOW_RESUME_BYTES, now),
-            GateAction::RequestKeyframe
-        );
-        assert_eq!(gate.on_ack(FLOW_WINDOW_BYTES, now), GateAction::None);
-        assert_eq!(
-            gate.on_tick(now + KEYFRAME_RETRY_INTERVAL - Duration::from_millis(1)),
-            GateAction::None
-        );
-        assert_eq!(
-            gate.on_tick(now + KEYFRAME_RETRY_INTERVAL),
-            GateAction::RequestKeyframe
-        );
-        assert_eq!(gate.on_frame(Some(false), now), GateAction::Drop);
-        assert_eq!(gate.on_frame(Some(true), now), GateAction::Send);
-        assert_eq!(gate.on_frame(Some(false), now), GateAction::Send);
-        assert_eq!(gate.on_tick(now + KEYFRAME_GIVE_UP), GateAction::None);
-    }
-
-    #[test]
-    fn gate_clamps_acks_and_does_not_move_backwards() {
-        let now = Instant::now();
-        let mut gate = OutputGate::new(true);
-        gate.record_sent(100, now);
-        gate.record_sent(100, now);
-        gate.on_ack(150, now);
-        assert_eq!(gate.pending_bytes(), 50);
-        assert_eq!(gate.in_flight.len(), 1);
-        gate.on_ack(10, now);
-        assert_eq!(gate.pending_bytes(), 50);
-        gate.on_ack(u64::MAX, now);
-        assert_eq!(gate.pending_bytes(), 0);
-        assert!(gate.in_flight.is_empty());
-        gate.record_sent(50, now);
-        assert_eq!(gate.pending_bytes(), 50);
-    }
-
-    #[test]
-    fn gate_permanently_disables_without_full_metadata() {
-        let now = Instant::now();
-        for negotiated in [false, true] {
-            let mut gate = OutputGate::new(negotiated);
-            gate.record_sent(FLOW_WINDOW_BYTES as usize, now);
-            assert_eq!(gate.on_frame(None, now), GateAction::Send);
-            assert_eq!(
-                gate.on_frame(Some(false), now + KEYFRAME_GIVE_UP),
-                GateAction::Send
-            );
-            assert_eq!(gate.on_tick(now + KEYFRAME_GIVE_UP), GateAction::None);
-            assert!(gate.in_flight.is_empty());
-        }
-        let mut legacy = OutputGate::new(false);
-        legacy.record_sent(FLOW_WINDOW_BYTES as usize, now);
-        assert_eq!(legacy.on_frame(Some(false), now), GateAction::Send);
-    }
-
-    #[test]
-    fn gate_tick_requests_after_dropping_aged_frames_and_gives_up() {
-        let now = Instant::now();
-        let mut gate = OutputGate::new(true);
-        gate.record_sent(FLOW_MIN_LAG_BYTES as usize, now);
-        let skip = now + FLOW_MAX_LAG;
-        assert_eq!(gate.on_frame(Some(false), skip), GateAction::Drop);
-        assert_eq!(gate.on_tick(skip), GateAction::RequestKeyframe);
-        assert_eq!(
-            gate.on_tick(skip + KEYFRAME_GIVE_UP - Duration::from_millis(1)),
-            GateAction::RequestKeyframe
-        );
-        assert_eq!(gate.on_tick(skip + KEYFRAME_GIVE_UP), GateAction::Close);
     }
 }

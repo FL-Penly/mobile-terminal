@@ -16,7 +16,6 @@ import { createTerminalPasteHandler, type PasteResultCapture } from '../utils/te
 import { createTerminalKeyHandler } from '../utils/terminal-key-input'
 import { observeTerminalResize } from '../utils/terminal-resize'
 import { attachCopyOnSelect } from '../utils/terminal-selection'
-import { sgrClick, WheelStepper } from '../utils/lens-chat-mouse'
 import { requestSignal } from '../utils/network-quality'
 
 const MIN_FONT_SIZE = 6
@@ -27,8 +26,8 @@ export const Terminal = () => {
   const containerRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<XTerm | null>(null)
   const fitAddonRef = useRef<FitAddon | null>(null)
-  const { subscribeOutput, sendInput, registerPasteHandler, registerKeyHandler, sendControl, resize, setClientTty, mux, paneId } = useTerminal()
-  const { tuiActive, herdrScrollback, lensChat } = useTerminalModes()
+  const { subscribeOutput, sendInput, registerPasteHandler, registerKeyHandler, sendControl, resize, setClientTty, mux, paneId, connectionState } = useTerminal()
+  const { tuiActive, herdrScrollback, turn } = useTerminalModes()
   const setClientTtyRef = useRef(setClientTty)
   
   const [fontSize, setFontSize] = useState(() => {
@@ -50,8 +49,7 @@ export const Terminal = () => {
   const touchTuiActiveRef = useRef(false)
   const paneIdRef = useRef(paneId)
   const herdrScrollbackRef = useRef(false)
-  const lensChatRef = useRef(false)
-  const herdrScrollRef = useRef({ pendingLines: 0, inFlight: false })
+  const [paintedPane, setPaintedPane] = useState<string | null>(null)
   const clientTtyValueRef = useRef<string | null>(null)
   const [copyModeData, setCopyModeData] = useState<{ lines: string[]; viewportLine: number } | null>(null)
   const xtermScreenRef = useRef<HTMLElement | null>(null)
@@ -72,30 +70,65 @@ export const Terminal = () => {
   useEffect(() => { muxRef.current = mux }, [mux])
   useEffect(() => { touchTuiActiveRef.current = tuiActive }, [tuiActive])
   useEffect(() => {
+    setPaintedPane(null)
     paneIdRef.current = paneId
-    herdrScrollRef.current.pendingLines = 0
   }, [paneId])
   useEffect(() => { herdrScrollbackRef.current = herdrScrollback }, [herdrScrollback])
   useEffect(() => {
-    lensChatRef.current = lensChat
-  }, [lensChat])
+    if (connectionState !== 'connected') setPaintedPane(null)
+  }, [connectionState])
+  useEffect(() => {
+    if (connectionState !== 'connected' || mux !== 'herdr' || !paneId || turn === undefined || paintedPane !== paneId) return
 
-  const flushHerdrScroll = useCallback(async () => {
-    const scroll = herdrScrollRef.current
-    const pane = paneIdRef.current
-    if (scroll.inFlight || scroll.pendingLines === 0 || !pane) return
-    const lines = scroll.pendingLines
-    scroll.pendingLines = 0
-    scroll.inFlight = true
-    try {
-      await fetch(`/api/herdr/scroll?pane=${encodeURIComponent(pane)}&lines=${lines}`, { signal: requestSignal(3000) })
-    } catch (err) {
-      console.error('[Terminal] Herdr scroll failed:', err)
-    } finally {
-      scroll.inFlight = false
+    let sent = false
+    let disposed = false
+    let retry: number | undefined
+    let frame: number
+    const mark = () => {
+      const element = containerRef.current
+      if (!element || document.visibilityState !== 'visible' || !document.hasFocus()) {
+        sent = false
+        return
+      }
+      const bounds = element.getBoundingClientRect()
+      const top = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)
+      if (!top || !element.contains(top) || sent) return
+
+      sent = true
+      void fetch('/api/herdr/seen', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ terminal: paneId, turn }),
+        signal: requestSignal(3000),
+      }).then(response => {
+        if (!response.ok) throw Error(String(response.status))
+      }).catch(() => {
+        sent = false
+        if (!disposed) retry = window.setTimeout(mark, 1500)
+      })
     }
-    void flushHerdrScroll()
-  }, [])
+    // Let a closing picker or copy overlay leave the screen before testing visibility.
+    const afterPaint = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(mark)
+    }
+    afterPaint()
+    document.addEventListener('visibilitychange', mark)
+    window.addEventListener('focus', afterPaint)
+    window.addEventListener('blur', mark)
+    document.addEventListener('pointerup', afterPaint)
+    document.addEventListener('keyup', afterPaint)
+    return () => {
+      disposed = true
+      cancelAnimationFrame(frame)
+      window.clearTimeout(retry)
+      document.removeEventListener('visibilitychange', mark)
+      window.removeEventListener('focus', afterPaint)
+      window.removeEventListener('blur', mark)
+      document.removeEventListener('pointerup', afterPaint)
+      document.removeEventListener('keyup', afterPaint)
+    }
+  }, [connectionState, mux, paneId, turn, paintedPane])
 
   const isHerdrScrollTarget = useCallback(() => (
     muxRef.current === 'herdr' && (touchTuiActiveRef.current || herdrScrollbackRef.current)
@@ -111,26 +144,19 @@ export const Terminal = () => {
     return { col, row }
   }, [])
 
-  // Herdr frames never carry the chat view's mouse-mode setup, so xterm would not report clicks to it.
-  const sendLensClick = useCallback((clientX: number, clientY: number) => {
-    const cell = terminalCell(clientX, clientY)
-    if (cell) sendInputRef.current(sgrClick(cell.col, cell.row))
-  }, [terminalCell])
-
   const sendTerminalWheel = useCallback((direction: 'up' | 'down', clientX: number, clientY: number) => {
     const cell = terminalCell(clientX, clientY)
     if (!cell) return
     const { col, row } = cell
     const button = direction === 'down' ? 65 : 64
-    if (muxRef.current === 'herdr' && herdrScrollbackRef.current) {
-      herdrScrollRef.current.pendingLines += direction === 'up' ? 1 : -1
-      void flushHerdrScroll()
-    } else if (muxRef.current === 'herdr' || mouseStateRef.current.sgrMode) {
+    if (muxRef.current === 'herdr' && !mouseStateRef.current.mouseTracking) {
+      termRef.current?.scrollLines(direction === 'up' ? -1 : 1)
+    } else if (mouseStateRef.current.sgrMode) {
       sendInputRef.current(`\x1b[<${button};${col};${row}M`)
     } else {
       sendInputRef.current(`\x1b[M${String.fromCharCode(button + 32)}${String.fromCharCode(col + 32)}${String.fromCharCode(row + 32)}`)
     }
-  }, [flushHerdrScroll, terminalCell])
+  }, [terminalCell])
 
   const handleResize = useCallback(() => {
     if (fitAddonRef.current && termRef.current) {
@@ -278,14 +304,10 @@ export const Terminal = () => {
         } else {
           // First tap — record time
           lastTapTimeRef.current = now
-          if (lensChatRef.current) {
-            e.preventDefault()
-            sendLensClick(touch.clientX, touch.clientY)
-          }
         }
       }
     }
-  }, [sendLensClick])
+  }, [])
 
   useEffect(() => {
     if (!containerRef.current) return
@@ -511,7 +533,9 @@ export const Terminal = () => {
         paused = true
         sendControl(0x32)
       }
+      const address = paneIdRef.current
       term.write(data, () => {
+        if (typeof data !== 'string' && address && address === paneIdRef.current && document.visibilityState === 'visible') setPaintedPane(address)
         pendingBytes -= size
         if (pendingBytes <= 0 && paused) {
           pendingBytes = 0
@@ -537,31 +561,6 @@ export const Terminal = () => {
     container.addEventListener('touchstart', handleTouchStart, { passive: true })
     container.addEventListener('touchmove', handleTouchMove, { passive: false })
     container.addEventListener('touchend', handleTouchEnd, { passive: false })
-
-    const lensPointer = { x: 0, y: 0, down: false }
-    const lensWheel = new WheelStepper()
-    const handleLensPointerDown = (e: PointerEvent) => {
-      lensPointer.down = e.pointerType === 'mouse' && e.button === 0 && lensChatRef.current
-      lensPointer.x = e.clientX
-      lensPointer.y = e.clientY
-    }
-    const handleLensPointerUp = (e: PointerEvent) => {
-      if (!lensPointer.down || e.pointerType !== 'mouse' || !lensChatRef.current) return
-      lensPointer.down = false
-      const moved = Math.hypot(e.clientX - lensPointer.x, e.clientY - lensPointer.y)
-      if (moved < 5 && !term.hasSelection()) sendLensClick(e.clientX, e.clientY)
-    }
-    const handleLensWheel = (e: WheelEvent) => {
-      if (!lensChatRef.current) return
-      e.preventDefault()
-      e.stopPropagation()
-      for (const direction of lensWheel.steps(e.deltaY, e.deltaMode)) {
-        sendTerminalWheel(direction, e.clientX, e.clientY)
-      }
-    }
-    container.addEventListener('pointerdown', handleLensPointerDown, true)
-    container.addEventListener('pointerup', handleLensPointerUp, true)
-    container.addEventListener('wheel', handleLensWheel, { capture: true, passive: false })
 
     const handlePaste = async (e: ClipboardEvent) => {
       const items = e.clipboardData?.items
@@ -646,15 +645,12 @@ export const Terminal = () => {
       if (pinchWriteTimerRef.current) clearTimeout(pinchWriteTimerRef.current)
       if (pinchResizeTimerRef.current) clearTimeout(pinchResizeTimerRef.current)
       container.removeEventListener('touchstart', handleTouchStart)
-      container.removeEventListener('pointerdown', handleLensPointerDown, true)
-      container.removeEventListener('pointerup', handleLensPointerUp, true)
-      container.removeEventListener('wheel', handleLensWheel, true)
       container.removeEventListener('touchmove', handleTouchMove)
       container.removeEventListener('touchend', handleTouchEnd)
       container.removeEventListener('paste', handlePaste, true)
       term.dispose()
     }
-  }, [subscribeOutput, sendInput, registerPasteHandler, registerKeyHandler, sendControl, resize, handleResize, debouncedResize, handleTouchStart, handleTouchMove, handleTouchEnd, isHerdrScrollTarget, sendTerminalWheel, sendLensClick])
+  }, [subscribeOutput, sendInput, registerPasteHandler, registerKeyHandler, sendControl, resize, handleResize, debouncedResize, handleTouchStart, handleTouchMove, handleTouchEnd, isHerdrScrollTarget, sendTerminalWheel])
 
   const zoomPercent = Math.round((fontSize / DEFAULT_FONT_SIZE) * 100)
 

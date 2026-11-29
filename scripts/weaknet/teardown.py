@@ -30,8 +30,9 @@ if manifest_path.exists():
         except (FileNotFoundError, ProcessLookupError):
             pass
     time.sleep(.3)
+    core_env = manifest.get('core_env', {})
+    if core_env and pathlib.Path(core_env['HC_SOCKET']).is_socket():
+        subprocess.run(['hc','server','stop'], env={**os.environ, **core_env},check=True)
     manifest_path.unlink()
-subprocess.run(['herdr', 'session', 'stop', 'mtbench'], check=False)
-subprocess.run(['herdr', 'session', 'delete', 'mtbench'], check=False)
 subprocess.run(['tmux', '-L', 'mtbench', 'kill-server'], check=False)
 (state / 'panes.json').unlink(missing_ok=True)

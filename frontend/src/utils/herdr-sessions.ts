@@ -13,8 +13,8 @@ export interface HerdrPane {
   focused?: boolean
   revision?: number
   agent_status?: AgentStatus
-  /** Set by the server on a herdr-lens chat view. */
-  lens_chat?: boolean
+  turn?: number
+  seen?: string | null
   /** Metadata other plugins report on the pane (herdr-lens: `lens_goal`, `lens_ctx`…). */
   tokens?: Record<string, unknown>
 }
@@ -45,8 +45,6 @@ export interface HerdrListPayload {
   workspaces?: HerdrWorkspace[]
   tabs?: HerdrTab[]
   agents?: HerdrAgent[]
-  /** Whether herdr-lens is installed, enabled and built. */
-  lens?: { chat?: boolean }
 }
 
 export interface HerdrSessions {
@@ -128,18 +126,17 @@ export interface HerdrTreePane {
   title: string
   /** The agent kind (`claude`, `codex`…); absent for a plain terminal. */
   agent?: string
-  /** The name Herdr dispatches to (`herdr agent prompt <name>`). */
+  /** Optional display name reported by the core. Commands target the terminal address. */
   agentName?: string
   status: AgentStatus
   cwd: string
   folder: string
   focused: boolean
-  lensChat: boolean
-  /** An open `/goal` herdr-lens found in the agent's transcript. */
+  /** An open `/goal` reported in the terminal labels. */
   goal?: HerdrGoalState
-  /** herdr-lens's context window label (`500k`): Claude's auto-compact window or Codex's model window. */
+  /** The reported context window label (`500k`): Claude's auto-compact window or Codex's model window. */
   contextWindow?: string
-  /** Background tasks herdr-lens still sees running. */
+  /** Reported background task count. */
   backgroundTasks?: number
 }
 
@@ -183,12 +180,6 @@ export interface HerdrTreeWorkspace {
   hasAgent: boolean
 }
 
-const LENS_CHAT_TITLE = '会话视图'
-
-export const isLensChatPane = (payload: HerdrListPayload | null, paneId: string | null) => (
-  Boolean(paneId) && payload?.panes?.some(pane => pane.pane_id === paneId && pane.lens_chat === true) === true
-)
-
 const shortenHome = (path: string) => path.replace(/^(?:\/data\d+)?\/home\/[^/]+(?=\/|$)/, '~')
 
 // A shell's title is its prompt (`user@host:/path`): the folder is the part worth reading.
@@ -210,9 +201,7 @@ export const buildHerdrTree = (payload: HerdrListPayload | null): HerdrTreeWorks
     const agent = nonEmpty(pane.agent) ?? nonEmpty(agentInfo?.agent)
     const cwd = pane.foreground_cwd ?? pane.cwd ?? ''
     const folder = cwd.split('/').filter(Boolean).pop() ?? cwd
-    const lensChat = pane.lens_chat === true
-    const title = (lensChat ? LENS_CHAT_TITLE : undefined)
-      ?? nonEmpty(pane.label)
+    const title = nonEmpty(pane.label)
       ?? (agent
         ? nonEmpty(pane.title) ?? nonEmpty(agentInfo?.terminal_title_stripped) ?? nonEmpty(pane.terminal_title_stripped) ?? agent
         : nonEmpty(pane.title) ?? terminalTitle(nonEmpty(pane.terminal_title_stripped)) ?? (folder || undefined))
@@ -228,7 +217,6 @@ export const buildHerdrTree = (payload: HerdrListPayload | null): HerdrTreeWorks
       cwd,
       folder,
       focused: pane.focused ?? false,
-      lensChat,
       goal: agent ? goalState(pane.tokens, agentInfo?.tokens) : undefined,
       contextWindow: agent ? firstToken('lens_ctx', pane.tokens, agentInfo?.tokens) : undefined,
       backgroundTasks: agent ? taskCount(firstToken('lens_bg', pane.tokens, agentInfo?.tokens)) : undefined,
@@ -286,10 +274,10 @@ export const herdrMoveBoundary = (ids: string[], id: string, targetId: string, a
 }
 
 export const herdrDispatchCommand = (target: string) =>
-  `herdr agent prompt ${target} "这里写任务" --wait --timeout 600000`
+  `hc send --wait ${target} "这里写任务"`
 
 export const herdrDispatchInstructions = (pane: HerdrTreePane) => {
-  const target = pane.agentName ?? pane.paneId
+  const target = pane.paneId
   const who = `${pane.agent ?? 'agent'}「${pane.title}」，目录 ${shortenHome(pane.cwd)}`
-  return `把任务派给 herdr 里的 agent ${target}（${who}）：先用 \`herdr agent get ${target}\` 确认它空闲，再用 \`herdr agent prompt ${target} "<任务>" --wait --timeout 600000\` 发过去，完成后用 \`herdr agent read ${target}\` 看结果。详细用法见 \`herdr --skill\`。`
+  return `把任务派给 herdr 里的 agent ${target}（${who}）：先用 \`hc get ${target}\` 确认它空闲，再用 \`hc send --wait ${target} "<任务>"\` 发过去，完成后用 \`hc read ${target}\` 看结果。详细用法见 \`hc --skill\`。`
 }

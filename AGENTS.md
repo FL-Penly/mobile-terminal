@@ -4,15 +4,14 @@ Mobile-optimized web terminal: Rust/Axum backend + React/TypeScript frontend, se
 
 ## Architecture
 
-```
-server/src/main.rs    — Single-file Rust server (~1461 lines): WebSocket PTY, HTTP API, static serving
-frontend/src/         — React 18 + TypeScript + Vite + Tailwind CSS SPA (built as single HTML file)
-run.sh                — Build & run script (auto-builds if binary missing)
-```
+- `server/src/lib.rs` hosts Axum HTTP/SSE and WebSocket handlers. Plain shell and tmux use PTYs.
+- `server/src/herdr.rs` talks to the local Herdr 2 core through `hc connect`. The layout module edits the local `herdr-app` document with version checks. Validate terminal addresses on the server, including action endpoints; a connected core can also report terminals on other machines.
+- `frontend/src/` contains the mobile React/xterm client. Focus is local to the browser; read receipts use the terminal's shared `herdr.seen` turn.
+- Test Herdr changes in an isolated core session, socket and XDG state directory.
 
-The server spawns a PTY via `portable-pty`, bridges it over WebSocket using the ttyd protocol,
-and exposes REST/SSE endpoints for git, tmux, and CWD tracking. The frontend is bundled into
-a single `index.html` via `vite-plugin-singlefile` and served by the Rust binary.
+## Synchronizing master
+
+Check the local and devbox worktrees and their upstream before editing. Preserve unpushed commits and unrelated local edits. Make changes on the Mac's `master`. Fetch origin before each push and verify `git rev-list --left-right --count origin/master...master` reports `0 1`. Fast-forward devbox with `git pull --ff-only` and compare both HEADs to the remote.
 
 ## Build & Run Commands
 
@@ -44,16 +43,15 @@ PORT=8080 ./run.sh                        # Custom port
 
 ### Tests
 
-No test framework is currently configured for either server or frontend.
-When adding tests:
-- Rust: use `#[cfg(test)]` modules with `cargo test`
-- Frontend: prefer Vitest (`npx vitest run` / `npx vitest run path/to/file`)
+Run `cargo test` in `server/` and `npm test` and `npm run build` in `frontend/`. Commit the tracked frontend bundle with UI changes.
 
 ## Project Layout
 
 ```
 server/
-  src/main.rs              # Everything: CLI, state, router, handlers, subprocess helpers, data types
+  src/main.rs              # Entry point
+  src/lib.rs               # CLI, router, HTTP and WebSocket handlers
+  src/herdr.rs             # Local core transport
   Cargo.toml               # Dependencies: axum, tokio, portable-pty, serde, clap, tracing
 
 frontend/
@@ -87,7 +85,7 @@ Group in this order, separated by blank lines:
 
 ### Code Organization
 
-The single `main.rs` is divided by decorated section headers:
+The server handlers in `lib.rs` are divided by decorated section headers:
 
 ```rust
 // ═══════════════════════════════════════════════════════════════════════════
@@ -179,7 +177,7 @@ Order within a file:
 ### API Communication
 
 - `fetch()` for all HTTP requests (no axios)
-- WebSocket for terminal I/O (ttyd: client `0` input, `1` resize, `2`/`3` PTY pause/resume; server `0` raw output, `4` negotiated control, `5` raw-deflate output; client `4` cumulative byte acknowledgements)
+- WebSocket for terminal I/O (ttyd: client `0` input, `1` resize, `2`/`3` PTY pause/resume; server `0` raw output, `4` negotiated control, `5` raw-deflate output; client `4` RTT probes)
 - SSE (`EventSource`) for real-time status updates, with polling fallback
 - Always use `AbortSignal.timeout(3000)` on fetch calls for resilience
 

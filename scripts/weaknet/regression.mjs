@@ -18,7 +18,10 @@ const results=[];
 const only=process.argv.find(arg=>arg.startsWith('--only='))?.slice(7).split(',');
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const pane=manifest.panes['7702'];
-function cli(...args){return execFileSync('herdr',['--session','mtbench',...args],{encoding:'utf8',timeout:10000});}
+function hc(...args) {
+  if (!manifest.core_env?.HC_SOCKET) throw Error('Missing isolated core; rerun setup')
+  return execFileSync('hc',args,{encoding:'utf8',timeout:10000,env:{...process.env,...manifest.core_env}})
+}
 async function api(route,method='GET',body){const r=await fetch('http://127.0.0.1:8474'+route,{method,body:body===undefined?undefined:JSON.stringify(body),headers:{'content-type':'application/json'},signal:AbortSignal.timeout(3000)});if(!r.ok)throw Error(await r.text());const t=await r.text();return t?JSON.parse(t):null;}
 async function profile(port,kind='P0'){
   if((await api('/proxies'))[`mt${port}`])await api(`/proxies/mt${port}`,'DELETE');
@@ -29,10 +32,10 @@ async function profile(port,kind='P0'){
   }
 }
 async function cleanPane(id=pane){
-  cli('pane','send-keys',id,'ctrl+c');
+  hc('keys',id,'ctrl+c');
   for(let i=0;i<100;i++){
-    const info=JSON.parse(cli('pane','process-info','--pane',id)).result.process_info;
-    if(info.foreground_process_group_id===info.shell_pid){await delay(100);return;}
+    const info=JSON.parse(hc('get',id));
+    if(info.foreground?.pid===info.pid){await delay(100);return;}
     await delay(50);
   }
   throw Error('Pane did not return to shell');
@@ -69,7 +72,7 @@ try{
   });
   await check('3 Ctrl Alt Shift arrow combinations',async()=>{
     await cleanPane();const r=await open();try{
-      cli('pane','run',pane,`python3 '${here}/input-recorder.py'`);await r.page.waitForFunction(()=>document.querySelector('.xterm-rows')?.textContent?.includes('RECORDER READY'));
+      hc('send',pane,`python3 '${here}/input-recorder.py'`);await r.page.waitForFunction(()=>document.querySelector('.xterm-rows')?.textContent?.includes('RECORDER READY'));
       await r.page.getByRole('button',{name:'组合键',exact:true}).click();
       const panel=r.page.getByRole('region',{name:'组合键面板'});
       const evidence=[];
@@ -104,12 +107,10 @@ try{
       await shellEcho(r,'SWITCHED');return {url:r.page.url(),opens:r.traffic.opens};
     }finally{await r.context.close();}
   });
-  for(const kind of ['P0','P2'])await check(`6 takeover under ${kind}`,async()=>{
-    await profile(7702,kind);await cleanPane();const first=await open();let second;
-    try{
-      if(kind==='P2'){cli('pane','run',pane,`python3 '${here}/agent-sim.py' --rate 100`);await delay(3000);}
-      second=await open();await first.page.getByText('已被另一端接管',{exact:true}).waitFor({timeout:15000});
-      const count=first.traffic.opens;await delay(7000);assert.equal(first.traffic.opens,count);assert.ok(await first.page.locator('[title="Disconnected"]').count());
+  for(const kind of ['P0','P2'])await check(`6 simultaneous viewers under ${kind}`,async()=>{
+    await profile(7702,kind);
+    const first=await open();let second;
+    try{second=await open();await shellEcho(second,'SHARED');assert.equal(await first.page.locator('[title="Connected"]').count(),1);
       return {first:first.traffic,second:second.traffic};
     }finally{await first.context.close();if(second)await second.context.close();await cleanPane();}
   });
@@ -126,14 +127,13 @@ try{
   for(const port of [7701,7702])await check(`8 Detach behavior ${port}`,async()=>{
     await profile(port);const r=await open(port,manifest.panes[String(port)]);try{
       const before=r.traffic.opens;await r.page.getByRole('button',{name:'Open sessions sidebar'}).click();
-      const response=r.page.waitForResponse(response=>response.url().includes('/api/herdr/release'));void response.catch(()=>{});
-      await r.page.getByRole('button',{name:'Detach to Shell',exact:true}).click();assert.equal((await response).status(),200);
+      await r.page.getByRole('button',{name:'Detach to Shell',exact:true}).click();
       await delay(2500);assert.ok(r.traffic.opens>before);await shellEcho(r,'DETACH');return r.traffic;
     }finally{await r.context.close();}
   });
   await check('11 Git Diff panel',async()=>{
     const fixture=fs.mkdtempSync(path.join(state,'git-regression-'));
-    const originalCwd=JSON.parse(cli('pane','process-info','--pane',pane)).result.process_info.foreground_processes[0]?.cwd;
+    const originalCwd=JSON.parse(hc('get',pane)).foreground?.cwd;
     const quote=value=>"'"+value.replaceAll("'", "'\\''")+"'";
     let r;
     try{
@@ -142,14 +142,14 @@ try{
       execFileSync('git',['-C',fixture,'add','regression.txt']);
       execFileSync('git',['-C',fixture,'-c','user.name=Weaknet Bench','-c','user.email=weaknet@example.invalid','-c','commit.gpgsign=false','commit','-qm','fixture']);
       fs.writeFileSync(path.join(fixture,'regression.txt'),'AFTER_WEAKNET_DIFF\n');
-      cli('pane','run',pane,'cd '+quote(fixture));await delay(300);r=await open();
+      hc('send',pane,'cd '+quote(fixture));await delay(300);r=await open();
       await r.page.getByRole('button',{name:'Git',exact:true}).click();
       await r.page.getByText('regression.txt',{exact:true}).click();
       await r.page.getByText('AFTER_WEAKNET_DIFF',{exact:true}).waitFor({timeout:10000});
       return {text:(await r.page.locator('body').innerText()).slice(-4000)};
     }finally{
       if(r)await r.context.close();
-      cli('pane','run',pane,'cd '+quote(originalCwd||process.env.MT_WEAKNET_ROOT||path.join(os.homedir(),'project/mobile-terminal-weaknet')));
+      hc('send',pane,'cd '+quote(originalCwd||process.env.MT_WEAKNET_ROOT||path.join(os.homedir(),'project/mobile-terminal-weaknet')));
       fs.rmSync(fixture,{recursive:true,force:true});
     }
   });

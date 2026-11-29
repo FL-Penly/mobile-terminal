@@ -4,8 +4,8 @@
 
 ## 依赖和准备
 
-- 基线 checkout 的 release 二进制与 dist；候选 worktree 的 release 二进制与最新 dist。
-- Node 22、Python 3、herdr、tmux、Chrome。
+- 两组构建都需支持 Herdr 2。基线 checkout 的 release 二进制与 dist；候选 worktree 的 release 二进制与最新 dist。
+- Node 22、Python 3、hc、tmux、Chrome。
 - 全局 `@playwright/cli` 中的 playwright-core；可用 `PLAYWRIGHT_CORE_PATH` 指定其目录。
 - 官方 toxiproxy **v2.12.0** 的 server/cli，校验 release `checksums.txt` 后放入 `~/.local/share/mt-weaknet/bin/`。二进制不提交进仓库。
 - 默认候选目录 `~/project/mobile-terminal-weaknet`，基线 `~/project/mobile-terminal-baseline`；可用 `MT_WEAKNET_ROOT` / `MT_BASELINE_ROOT` 覆盖。`MT_WEAKNET_STATE` 可覆盖日志/进程清单目录，`CHROME_PATH` 可覆盖浏览器路径。
@@ -22,14 +22,13 @@ bash scripts/weaknet/teardown.sh
 node scripts/weaknet/bench.mjs --ports=7702 --profiles=P2 --scenes=S2,S3,S4
 ```
 
-四个实例都只连接 `mtbench` herdr 会话。环境变量分别为：
+四个实例共用专用的 `hc` 测试会话；`bench-state.json` 记录本次的终端地址和隔离环境。
 
-- `HERDR_BIN_PATH`：包装器调用 `herdr --session mtbench`。
-- `HERDR_SOCKET_PATH`：`~/.config/herdr/sessions/mtbench/herdr.sock`，隔离列表与事件订阅。
+- `HC_SESSION`、`HC_SOCKET` 与 XDG 目录由 setup 在临时目录中生成，基准工具从同一清单读取。
 - `RUST_TERMINAL_TMUX_SOCKET=mtbench`：隔离 tmux 探测、attach 和操作。
 - tty/cwd 路径保持默认，使生成的固定 `/tmp` 包装脚本与线上一致。
 
-`setup.sh` 拒绝覆盖已占用端口。PID、启动 ticks、命令和 pane 映射写入 `bench-state.json`；`teardown.sh` 校验进程身份后停止测试进程，再停止/删除 `mtbench` herdr 会话和 tmux server。它不处理 7682 或 7692。不要在测试正在运行时调用 teardown，也不要并行运行两个 bench。
+`setup.sh` 拒绝覆盖已占用端口。PID、启动 ticks、命令和 pane 映射写入 `bench-state.json`；`teardown.sh` 校验进程身份后停止测试进程，再停止本次专用的 core和 tmux server。它不处理 7682 或 7692。不要在测试正在运行时调用 teardown，也不要并行运行两个 bench。
 
 | 原点 | 服务端 | 页面 | 浏览器访问的代理 |
 |---|---|---|---|

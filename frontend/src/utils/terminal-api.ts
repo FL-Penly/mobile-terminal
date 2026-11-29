@@ -30,16 +30,14 @@ interface HerdrPaneSummary {
 }
 
 export const isMissingHerdrPaneReason = (reason: string): boolean => (
-  /terminal target \S+ not found/i.test(reason)
+  /terminal (?:target )?\S+ (?:was )?not found|unknown terminal|no (?:such |live )?terminal/i.test(reason)
 )
 
 // Prefer the pane herdr considers active in the same workspace, then anywhere else.
-export const pickHerdrFallbackPane = (panes: HerdrPaneSummary[], missingPaneId: string): string | null => {
-  const workspaceId = missingPaneId.split(':', 1)[0]
+export const pickHerdrFallbackPane = (panes: HerdrPaneSummary[], missingPaneId: string, workspaceId?: string): string | null => {
   const candidates = panes.filter(pane => pane.pane_id !== missingPaneId)
-  const sameWorkspace = candidates.filter(pane => pane.workspace_id === workspaceId)
-  const fallback = sameWorkspace.find(pane => pane.focused)
-    ?? sameWorkspace[0]
+  const fallback = candidates.find(p => p.workspace_id === workspaceId && p.focused)
+    ?? candidates.find(p => p.workspace_id === workspaceId)
     ?? candidates.find(pane => pane.focused)
     ?? candidates[0]
   return fallback?.pane_id ?? null
@@ -50,7 +48,7 @@ export const findHerdrFallbackPane = async (missingPaneId: string): Promise<stri
     const response = await fetch('/api/herdr/list', { signal: requestSignal(3000) })
     if (!response.ok) return null
     const data = await response.json() as { panes?: HerdrPaneSummary[] }
-    return pickHerdrFallbackPane(data.panes ?? [], missingPaneId)
+    return pickHerdrFallbackPane(data.panes ?? [], missingPaneId, sessionStorage.getItem('core.lastSpace') ?? undefined)
   } catch (error) {
     console.error('[Terminal] Herdr fallback pane lookup failed:', error)
     return null

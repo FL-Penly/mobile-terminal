@@ -180,14 +180,14 @@ describe('herdr sidebar helpers', () => {
     expect(compactWindowLabel(1200000)).toBe('1.2m')
   })
 
-  it('writes dispatch instructions that target the agent name and shorten the home folder', () => {
+  it('writes dispatch instructions that target the terminal address and shorten the home folder', () => {
     const [workspace] = buildHerdrTree({
       workspaces: [{ workspace_id: 'w1', label: 'alpha' }],
       panes: [{ pane_id: 'w1:p1', workspace_id: 'w1', agent: 'claude', foreground_cwd: '/data00/home/me/work', label: 'Fix' }],
       agents: [{ pane_id: 'w1:p1', agent: 'claude', name: 'claude-2' }],
     })
     const text = herdrDispatchInstructions(workspace.tabs[0].head)
-    expect(text).toContain('agent claude-2（claude「Fix」，目录 ~/work）')
-    expect(text).toContain('`herdr agent read claude-2`')
+    expect(text).toContain('agent w1:p1（claude「Fix」，目录 ~/work）')
+    expect(text).toContain('`hc read w1:p1`')
   })
 })

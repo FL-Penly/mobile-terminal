@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useTerminal } from './TerminalContext'
-import { isLensChatPane, mapHerdrSessions, type HerdrListPayload } from '../utils/herdr-sessions'
+import { mapHerdrSessions, type HerdrListPayload } from '../utils/herdr-sessions'
 import { withTerminalTarget } from '../utils/terminal-api'
 import { createPollThrottle, isNetworkDegraded, requestSignal } from '../utils/network-quality'
 
@@ -104,7 +104,7 @@ const ServerEventsContext = createContext<ServerEventsContextValue | null>(null)
 interface TerminalModes {
   tuiActive: boolean
   herdrScrollback: boolean
-  lensChat: boolean
+  turn?: number
 }
 
 // Output rendering and input handlers do not need every session-list revision.
@@ -237,10 +237,11 @@ export const ServerEventsProvider: React.FC<{ children: React.ReactNode }> = ({ 
     setTmuxScannedAt(Math.floor(Date.now() / 1000))
     setCurrentTmuxSession(paneId)
     const currentPane = panes.find(pane => pane.pane_id === paneId)
+    if (currentPane) sessionStorage.setItem('core.lastSpace', currentPane.workspace_id)
     const currentAgent = paneId ? agents.get(paneId) : undefined
     const agent = currentAgent?.agent ?? currentPane?.agent
     const noMouseAgent = NO_MOUSE_AGENTS.has(agent ?? '')
-    setTuiActive((Boolean(agent) && !noMouseAgent) || currentPane?.lens_chat === true)
+    setTuiActive((Boolean(agent) && !noMouseAgent))
     setHerdrScrollback(noMouseAgent)
     setSessionsLoaded(true)
   }, [paneId])
@@ -495,8 +496,8 @@ export const ServerEventsProvider: React.FC<{ children: React.ReactNode }> = ({ 
     refresh,
   }), [branch, path, tuiActive, herdrScrollback, tmuxSessions, projectGroups, otherSessions, herdrPayload, tmuxScannedAt, currentTmuxSession, isOffline, clientTty, sessionsLoaded, refresh])
 
-  const lensChat = mux === 'herdr' && isLensChatPane(herdrPayload, paneId)
-  const terminalModes = useMemo(() => ({ tuiActive, herdrScrollback, lensChat }), [tuiActive, herdrScrollback, lensChat])
+  const turn = herdrPayload?.panes?.find(pane => pane.pane_id === paneId && pane.agent)?.turn
+  const terminalModes = useMemo(() => ({ tuiActive, herdrScrollback, turn }), [tuiActive, herdrScrollback, turn])
 
   return (
     <TerminalModesContext.Provider value={terminalModes}>

@@ -295,7 +295,7 @@ fn claude_session_is_found_by_herdr_session_id() {
 }
 
 #[test]
-fn claude_cwd_lookup_takes_the_newest_file_whose_records_match() {
+fn ambiguous_directory_never_selects_another_conversation() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
     let project = roots.claude_projects.join("-work-demo");
@@ -311,29 +311,12 @@ fn claude_cwd_lookup_takes_the_newest_file_whose_records_match() {
         r#"{"type":"user","cwd":"/work_demo","message":{"role":"user","content":"x"}}"#,
     )
     .unwrap();
-    let found = transcript::resolve_session_file(
-        AgentKind::Claude,
-        &pane("claude", None, "/work/demo"),
-        &roots,
-    )
-    .unwrap();
-    assert_eq!(found, older);
-
-    let newer = copy_to(
-        &fixture("claude-session.jsonl"),
-        &project.join("newer.jsonl"),
-    );
-    let found = transcript::resolve_session_file(
-        AgentKind::Claude,
-        &pane("claude", None, "/work/demo"),
-        &roots,
-    )
-    .unwrap();
-    assert_eq!(found, newer);
+    assert!(older.is_file() && impostor.is_file());
+    assert!(transcript::resolve_session_file(AgentKind::Claude, &pane("claude",None,"/work/demo"), &roots).is_err());
 }
 
 #[test]
-fn codex_session_is_found_by_id_or_by_cwd() {
+fn codex_session_requires_explicit_identity() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
     let expected = copy_to(
@@ -365,8 +348,8 @@ fn codex_session_is_found_by_id_or_by_cwd() {
         &pane("codex", None, "/work/demo"),
         &roots,
     )
-    .unwrap();
-    assert_eq!(by_cwd, expected);
+    ;
+    assert!(by_cwd.is_err());
 
     let by_path = transcript::resolve_session_file(
         AgentKind::Codex,
@@ -405,7 +388,7 @@ fn missing_sessions_and_agents_degrade_with_specific_errors() {
             .err()
             .unwrap();
         assert_eq!(error.code(), "transcript_not_found", "{}", agent);
-        assert!(error.message().contains("/work/demo"));
+        assert!(error.message().contains("ID"));
     }
 
     // An id that is not on disk falls back to the cwd lookup, then reports not found.
@@ -432,7 +415,7 @@ fn a_cursor_from_another_session_file_is_rejected() {
         &fixture("claude-session.jsonl"),
         &roots.claude_projects.join("-work-demo/current.jsonl"),
     );
-    let pane = pane("claude", None, "/work/demo");
+    let pane = pane("claude", Some(SessionRef::Path(path.clone())), "/work/demo");
     let loaded = transcript::load(&pane, &roots, None, 50, Some(path.to_str().unwrap())).unwrap();
     assert_eq!(loaded.agent, AgentKind::Claude);
     assert_eq!(
@@ -488,18 +471,12 @@ fn claude_home_with_fixture() -> tempfile::TempDir {
 #[serial]
 async fn transcript_endpoint_returns_pages_for_an_agent_pane() {
     let _home = claude_home_with_fixture();
-    let _herdr = common::fake_herdr(|method, _| match method {
-        "pane.get" => json!({"type": "pane_info", "pane": {
-            "pane_id": "w1:p1", "agent": "claude", "agent_status": "blocked",
-            "agent_session": {"agent": "claude", "kind": "id", "source": "herdr:claude", "value": CLAUDE_ID},
-            "cwd": "/work/demo", "foreground_cwd": "/work/demo",
-        }}),
-        _ => json!({}),
-    });
-
+    fs::create_dir_all(_home.path().join("sessions")).unwrap();
+    fs::write(_home.path().join("sessions/42.json"), json!({"pid":42,"sessionId":CLAUDE_ID}).to_string()).unwrap();
+    let _herdr = common::fake_herdr(|_,_|json!({"address":"t1","status":{"app":"claude-code","state":"blocked"},"foreground":{"pid":42,"cwd":"/work/demo"},"cwd":"/work/demo"}));
     let resp = common::send_get(
         common::test_app(),
-        "/api/herdr/transcript?pane=w1:p1&limit=2",
+        "/api/herdr/transcript?pane=t1&limit=2",
     )
     .await;
     assert_eq!(resp.status(), StatusCode::OK);
@@ -511,7 +488,7 @@ async fn transcript_endpoint_returns_pages_for_an_agent_pane() {
     let session = first["session"].as_str().unwrap().to_string();
 
     let url = format!(
-        "/api/herdr/transcript?pane=w1:p1&limit=50&before={}&session={}",
+        "/api/herdr/transcript?pane=t1&limit=50&before={}&session={}",
         first["cursor"],
         urlencode(&session)
     );
@@ -520,7 +497,7 @@ async fn transcript_endpoint_returns_pages_for_an_agent_pane() {
     assert_eq!(older["blocks"][0]["text"], "/model");
 
     let changed = format!(
-        "/api/herdr/transcript?pane=w1:p1&before={}&session=%2Fold.jsonl",
+        "/api/herdr/transcript?pane=t1&before={}&session=%2Fold.jsonl",
         first["cursor"]
     );
     let resp = common::send_get(common::test_app(), &changed).await;
@@ -532,29 +509,18 @@ async fn transcript_endpoint_returns_pages_for_an_agent_pane() {
 #[serial]
 async fn transcript_endpoint_explains_why_it_is_unavailable() {
     let _home = claude_home_with_fixture();
-    let _herdr = common::fake_herdr(
-        |method, params| match (method, params["pane_id"].as_str()) {
-            ("pane.get", Some("w1:shell")) => {
-                json!({"pane": {"pane_id": "w1:shell", "cwd": "/work/demo"}})
-            }
-            ("pane.get", _) => {
-                json!({"pane": {"pane_id": "w1:p9", "agent": "codex", "cwd": "/no/sessions"}})
-            }
-            _ => json!({}),
-        },
-    );
-
+    let _herdr=common::fake_herdr(|_,params| if params["terminal"]=="t2"{json!({"address":"t2","cwd":"/work/demo"})}else{json!({"address":"t9","status":{"app":"codex","state":"idle"},"cwd":"/no/sessions"})});
     let resp = common::send_get(common::test_app(), "/api/herdr/transcript").await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
-    let resp = common::send_get(common::test_app(), "/api/herdr/transcript?pane=w1:shell").await;
+    let resp = common::send_get(common::test_app(), "/api/herdr/transcript?pane=t2").await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     let body = common::body_json(resp).await;
     assert_eq!(body["error"], "no_agent");
     assert!(body["message"].as_str().unwrap().contains("Claude Code"));
 
     std::env::set_var("CODEX_HOME", _home.path().join("no-codex"));
-    let resp = common::send_get(common::test_app(), "/api/herdr/transcript?pane=w1:p9").await;
+    let resp = common::send_get(common::test_app(), "/api/herdr/transcript?pane=t9").await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         common::body_json(resp).await["error"],
@@ -565,10 +531,10 @@ async fn transcript_endpoint_explains_why_it_is_unavailable() {
 #[tokio::test]
 #[serial]
 async fn transcript_endpoint_reports_an_unreachable_herdr() {
-    std::env::set_var("HERDR_SOCKET_PATH", "/nonexistent/herdr.sock");
-    let resp = common::send_get(common::test_app(), "/api/herdr/transcript?pane=w1:p1").await;
+    let _env=common::EnvGuard::set(&[("HERDR_CORE_BIN","/nonexistent/test-hc")]);
+    let resp = common::send_get(common::test_app(), "/api/herdr/transcript?pane=t1").await;
     assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
-    assert_eq!(common::body_json(resp).await["error"], "herdr_unavailable");
+    assert_eq!(common::body_json(resp).await["error"], "terminal_unavailable");
 }
 
 fn urlencode(value: &str) -> String {

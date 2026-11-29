@@ -4,6 +4,8 @@ import os
 import pathlib
 import socket
 import shlex
+import tempfile
+import urllib.parse
 import subprocess
 import time
 import urllib.request
@@ -39,26 +41,14 @@ def start(command, name, env=None):
     save()
     return proc
 
-sessions = json.loads(subprocess.check_output(['herdr', 'session', 'list', '--json']))['sessions']
-bench = next((s for s in sessions if s['name'] == 'mtbench'), None)
-if not bench or not bench['running']:
-    start(['herdr', '--session', 'mtbench', 'server'], 'herdr-mtbench')
-    time.sleep(.5)
-wrapper = state / 'herdr-mtbench'
-wrapper.write_text('#!/bin/sh\nexec herdr --session mtbench "$@"\n')
-wrapper.chmod(0o755)
-old_panes = json.loads((state / 'panes.json').read_text()) if bench and bench['running'] and (state / 'panes.json').exists() else {}
-for port in range(7701, 7706):
-    if str(port) in old_panes:
-        pane = old_panes[str(port)]['result']['root_pane']['pane_id']
-    else:
-        data = json.loads(subprocess.check_output(['herdr', '--session', 'mtbench', 'workspace', 'create', '--cwd', str(root), '--label', f'mtbench-{port}', '--no-focus']))
-        pane = data['result']['root_pane']['pane_id']
-        old_panes[str(port)] = data
-    manifest['panes'][str(port)] = pane
-(state / 'panes.json').write_text(json.dumps(old_panes, indent=2))
+scratch = pathlib.Path(tempfile.mkdtemp(prefix='hc-', dir=state))
+core_env = {'HC_SESSION': 'mtbench', 'HC_SOCKET': str(scratch / 'core.sock'),
+            'XDG_STATE_HOME': str(scratch / 'state'), 'XDG_CONFIG_HOME': str(scratch / 'config'),
+            'XDG_DATA_HOME': str(scratch / 'data'), 'RUST_TERMINAL_TMUX_SOCKET': 'mtbench'}
+manifest['core_env'] = core_env
 save()
-env = dict(os.environ, HERDR_BIN_PATH=str(wrapper), HERDR_SOCKET_PATH=str(pathlib.Path.home() / '.config/herdr/sessions/mtbench/herdr.sock'), RUST_TERMINAL_TMUX_SOCKET='mtbench')
+env = {**os.environ, **core_env}
+subprocess.run(['hc', 'server', 'start'], env=env, check=True)
 for port, server, page in [(7701, baseline, baseline), (7702, root, root), (7703, root, baseline), (7704, baseline, root)]:
     start([str(server / 'server/target/release/rust-terminal'), '--port', str(port), '--shell', 'zsh', '--static-dir', str(page / 'frontend/dist')], f'bench-{port}', env)
 start([str(state / 'bin/toxiproxy-server-linux-amd64'), '-host', '127.0.0.1'], 'toxiproxy')
@@ -75,9 +65,13 @@ for port in range(7701, 7705):
     body = json.dumps({'name': f'mt{port}', 'listen': f'127.0.0.1:{port + 10}', 'upstream': f'127.0.0.1:{port}'}).encode()
     request = urllib.request.Request('http://127.0.0.1:8474/proxies', data=body, headers={'Content-Type': 'application/json'})
     urllib.request.urlopen(request, timeout=3).read()
+for port in range(7701, 7706):
+    query = urllib.parse.urlencode({'name': f'mtbench-{port}', 'cwd': str(root)})
+    reply = urllib.request.urlopen(f'http://127.0.0.1:7702/api/herdr/create?{query}', timeout=10)
+    manifest['panes'][str(port)] = json.load(reply)['paneId']
+save()
 simulator = pathlib.Path(__file__).resolve().parent / 'agent-sim.py'
 for port in range(7701, 7705):
     pane = manifest['panes'][str(port)]
-    subprocess.run(['herdr', '--session', 'mtbench', 'pane', 'send-keys', pane, 'ctrl+c'], check=True, stdout=subprocess.DEVNULL)
-    subprocess.run(['herdr', '--session', 'mtbench', 'pane', 'run', pane, f'python3 {shlex.quote(str(simulator))} --rate 0'], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(['hc','send',pane,f'python3 {shlex.quote(str(simulator))} --rate 0'],env=env,check=True,stdout=subprocess.DEVNULL)
 print(json.dumps(manifest, indent=2))

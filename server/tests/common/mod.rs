@@ -133,16 +133,18 @@ impl Drop for EnvGuard {
 #[allow(dead_code)]
 pub struct FakeHerdr {
     _dir: tempfile::TempDir,
+    _env: EnvGuard,
     pub calls: Arc<Mutex<Vec<Value>>>,
 }
 
-/// Serves herdr's socket protocol, answering each request with `respond(method, params)`.
+/// Answers the test hc connect peer, answering each request with `respond(method, params)`.
 #[allow(dead_code)]
 pub fn fake_herdr(respond: impl Fn(&str, &Value) -> Value + Send + Sync + 'static) -> FakeHerdr {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("herdr.sock");
     let listener = UnixListener::bind(&socket).unwrap();
-    std::env::set_var("HERDR_SOCKET_PATH", &socket);
+    let binary=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-hc.py");
+    let env=EnvGuard::set(&[("HERDR_CORE_BIN",binary.to_str().unwrap()),("TEST_CORE_RPC_SOCKET",socket.to_str().unwrap())]);
     let calls = Arc::new(Mutex::new(Vec::new()));
     let recorded = calls.clone();
     let respond = Arc::new(respond);
@@ -166,5 +168,5 @@ pub fn fake_herdr(respond: impl Fn(&str, &Value) -> Value + Send + Sync + 'stati
             });
         }
     });
-    FakeHerdr { _dir: dir, calls }
+    FakeHerdr { _dir: dir, _env:env, calls }
 }

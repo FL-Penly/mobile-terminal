@@ -27,13 +27,13 @@ struct Server {
 impl Server {
     async fn start(extra_env: &[(&'static str, &str)]) -> Self {
         let fixture =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-herdr.py");
-        let mut env = vec![("HERDR_BIN_PATH", fixture.to_str().unwrap())];
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-hc.py");
+        let mut env = vec![("HERDR_CORE_BIN", fixture.to_str().unwrap())];
         env.extend_from_slice(extra_env);
         let guard = common::EnvGuard::set(&env);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!(
-            "ws://{}/ws?mux=herdr&pane=test:p1",
+            "ws://{}/ws?mux=herdr&pane=t1",
             listener.local_addr().unwrap()
         );
         let task = tokio::spawn(async move {
@@ -126,7 +126,7 @@ async fn modern_client_gets_hello_before_output() {
         .await;
     assert_eq!(
         control(receive(&mut client).await),
-        json!({"type":"hello","features":["heartbeat","deflate","flow"]})
+        json!({"type":"hello","features":["heartbeat","deflate"]})
     );
     assert!(matches!(receive(&mut client).await, Message::Binary(_)));
     client.close(None).await.unwrap();
@@ -144,25 +144,6 @@ async fn heartbeat_arrives_within_interval() {
         json!({"type":"heartbeat"})
     );
     client.close(None).await.unwrap();
-}
-
-#[tokio::test]
-#[serial]
-async fn takeover_sends_closed_control_before_close() {
-    let server = Server::start(&[("FAKE_HERDR_TAKEOVER", "1")]).await;
-    let mut client = server.connect(Some(&["heartbeat"])).await;
-    let _ = receive(&mut client).await;
-    let _ = receive(&mut client).await;
-    assert_eq!(
-        control(receive(&mut client).await),
-        json!({"type":"closed","reason":"taken_over","retry":false})
-    );
-    assert!(receive(&mut client)
-        .await
-        .into_data()
-        .starts_with(b"0\r\n[Herdr]"));
-    assert!(matches!(receive(&mut client).await, Message::Close(_)));
-    let _ = client.flush().await;
 }
 
 #[tokio::test]
@@ -191,147 +172,6 @@ async fn modern_client_receives_deflated_output() {
             expected.as_bytes()
         );
     }
-    client.close(None).await.unwrap();
-}
-
-#[tokio::test]
-#[serial]
-async fn flow_drops_stale_frames_and_resyncs_with_keyframe() {
-    let server = Server::start(&[]).await;
-    let mut client = server.connect(Some(&["flow"])).await;
-    assert_eq!(control(receive(&mut client).await)["type"], "hello");
-    let mut received = receive(&mut client).await.into_data().len();
-    client
-        .send(Message::Binary(b"0FLOOD".to_vec().into()))
-        .await
-        .unwrap();
-    while let Ok(Some(Ok(Message::Binary(frame)))) =
-        tokio::time::timeout(Duration::from_millis(300), client.next()).await
-    {
-        received += frame.len();
-    }
-    assert!(received >= 16 * 1024);
-    assert!(received <= 16 * 1024 + 1025);
-    // A resize while skipping updates the writer's dimensions even if its full frame is dropped.
-    client
-        .send(Message::Binary(
-            br#"1{"columns":91,"rows":31}"#.to_vec().into(),
-        ))
-        .await
-        .unwrap();
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    client
-        .send(Message::Binary(
-            format!("4{}", json!({"type":"ack", "bytes":received}))
-                .into_bytes()
-                .into(),
-        ))
-        .await
-        .unwrap();
-    let frame = tokio::time::timeout(Duration::from_secs(2), client.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap()
-        .into_data();
-    assert!(frame.starts_with(b"0FULL-"));
-    assert!(frame.ends_with(b"SIZE:91x31"));
-    client
-        .send(Message::Binary(b"0x".to_vec().into()))
-        .await
-        .unwrap();
-    assert_eq!(receive(&mut client).await.into_data(), &b"0ECHO:x"[..]);
-    client.close(None).await.unwrap();
-}
-
-async fn receive_entire_flood(server: &Server, features: Option<&[&str]>) {
-    let mut client = server.connect(features).await;
-    if features.is_some() {
-        assert_eq!(control(receive(&mut client).await)["type"], "hello");
-    }
-    assert_eq!(receive(&mut client).await.into_data(), &b"0FULL-1"[..]);
-    client
-        .send(Message::Binary(b"0FLOOD".to_vec().into()))
-        .await
-        .unwrap();
-    for index in 0..200 {
-        let frame = receive(&mut client).await.into_data();
-        assert!(frame.starts_with(format!("0FLOOD-{index:03}:").as_bytes()));
-    }
-    client.close(None).await.unwrap();
-}
-
-#[tokio::test]
-#[serial]
-async fn flow_disabled_without_full_field() {
-    let server = Server::start(&[("FAKE_HERDR_NO_FULL", "1")]).await;
-    receive_entire_flood(&server, Some(&["flow"])).await;
-}
-
-#[tokio::test]
-#[serial]
-async fn legacy_client_receives_all_frames() {
-    let server = Server::start(&[]).await;
-    receive_entire_flood(&server, None).await;
-}
-
-#[tokio::test]
-#[serial]
-async fn compressed_flow_resync_preserves_the_connection_dictionary() {
-    let server = Server::start(&[]).await;
-    let mut client = server.connect(Some(&["flow", "deflate"])).await;
-    assert_eq!(control(receive(&mut client).await)["type"], "hello");
-    let mut decoder = flate2::Decompress::new(false);
-    let mut decode = |frame: &[u8]| {
-        assert_eq!(frame[0], b'5');
-        let mut output = [0; 4096];
-        let before = decoder.total_out();
-        let input_before = decoder.total_in();
-        decoder
-            .decompress(&frame[1..], &mut output, flate2::FlushDecompress::Sync)
-            .unwrap();
-        assert_eq!(
-            (decoder.total_in() - input_before) as usize,
-            frame.len() - 1
-        );
-        output[..(decoder.total_out() - before) as usize].to_vec()
-    };
-    let first = receive(&mut client).await.into_data();
-    assert_eq!(decode(&first), b"FULL-1");
-    let mut wire_bytes = first.len();
-    client
-        .send(Message::Binary(b"0FLOOD_RANDOM".to_vec().into()))
-        .await
-        .unwrap();
-    let mut frames = 0;
-    while let Ok(Some(Ok(Message::Binary(frame)))) =
-        tokio::time::timeout(Duration::from_millis(300), client.next()).await
-    {
-        let payload = decode(&frame);
-        assert!(payload.starts_with(format!("RANDOM-{frames:03}:").as_bytes()));
-        frames += 1;
-        wire_bytes += frame.len();
-    }
-    assert!(frames > 0 && frames < 200);
-    assert!((16 * 1024..=16 * 1024 + 1200).contains(&wire_bytes));
-    client
-        .send(Message::Binary(
-            format!("4{}", json!({"type":"ack", "bytes":wire_bytes}))
-                .into_bytes()
-                .into(),
-        ))
-        .await
-        .unwrap();
-    let full = receive(&mut client).await.into_data();
-    assert!(decode(&full).starts_with(b"FULL-2"));
-    client
-        .send(Message::Binary(b"0still-alive".to_vec().into()))
-        .await
-        .unwrap();
-    assert_eq!(
-        decode(&receive(&mut client).await.into_data()),
-        b"ECHO:still-alive"
-    );
     client.close(None).await.unwrap();
 }
 

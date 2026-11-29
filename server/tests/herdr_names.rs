@@ -1,77 +1,75 @@
 mod common;
-
-use axum::http::StatusCode;
-use serde_json::{json, Value};
-use serial_test::serial;
+use serde_json::json;
 use std::sync::{Arc, Mutex};
 
 #[tokio::test]
-#[serial]
-async fn herdr_rename_writes_the_tab_and_lists_its_new_label() {
-    let tab_label = Arc::new(Mutex::new("1".to_string()));
-    let current = tab_label.clone();
-    let herdr = common::fake_herdr(move |method, params| match method {
-        "pane.list" => json!({"panes": [
-            {"pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "terminal_title_stripped": "vim"},
-        ]}),
-        "workspace.list" => json!({"workspaces": [{"workspace_id": "w1", "label": "api"}]}),
-        "tab.list" => json!({"tabs": [
-            {"tab_id": "w1:t1", "workspace_id": "w1", "label": *current.lock().unwrap(), "pane_count": 1},
-        ]}),
-        "agent.list" => json!({"agents": []}),
-        "tab.rename" => {
-            *current.lock().unwrap() = params["label"].as_str().unwrap().to_string();
-            json!({"type": "tab_info"})
+#[serial_test::serial]
+async fn local_layout_edits_preserve_entry_order_and_unrelated_document_fields() {
+    let doc = Arc::new(Mutex::new(
+        json!({"version":7,"value":{"extension":"kept","spaces":[{"id":"sp1","name":"api","tabs":[{"id":"tb1","root":{"content":{"terminal":"t1"}}},{"id":"tb2","root":{"content":{"terminal":"devbox/t1"}}}]}]}}),
+    ));
+    let current = doc.clone();
+    let hc = common::fake_herdr(move |m, p| match m {
+        "doc.get" => current.lock().unwrap().clone(),
+        "doc.set" => {
+            let mut d = current.lock().unwrap();
+            assert_eq!(p["version"], d["version"]);
+            d["version"] = json!(d["version"].as_u64().unwrap() + 1);
+            d["value"] = p["value"].clone();
+            json!({"version":d["version"]})
         }
-        _ => json!({}),
+        "terminal.list" => {
+            json!({"terminals":[{"address":"t1","state":"live","status":{"state":"idle","app":"codex"},"turn":3,"labels":{"herdr.seen":"2"}},{"address":"devbox/t1","state":"live"}]})
+        }
+        _ => panic!("unexpected core method {m}"),
     });
-
-    let resp = common::send_post_json(
-        common::test_app(),
+    let app = common::test_app();
+    let response = common::send_post_json(
+        app.clone(),
         "/api/herdr/rename",
-        json!({"kind": "tab", "id": "w1:t1", "label": " logs "}),
+        json!({"kind":"tab","id":"tb1","label":" logs "}),
     )
     .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = common::body_json(resp).await;
-    assert_eq!(body["kind"], "tab");
-    assert_eq!(body["label"], "logs");
-
-    let renames: Vec<Value> = herdr
+    assert_eq!(response.status(), 200);
+    let response = common::send_get(app.clone(), "/api/herdr/move?tab=tb1&index=2").await;
+    assert_eq!(response.status(), 200);
+    let view = common::body_json(common::send_get(app, "/api/herdr/list").await).await;
+    assert_eq!(view["tabs"][1]["label"], "logs");
+    assert_eq!(view["panes"].as_array().unwrap().len(), 1);
+    assert_eq!(view["agents"][0]["agent_status"], "done");
+    assert_eq!(doc.lock().unwrap()["value"]["extension"], "kept");
+    assert!(hc
         .calls
         .lock()
         .unwrap()
         .iter()
-        .filter(|call| call["method"].as_str().unwrap_or("").ends_with(".rename"))
-        .cloned()
-        .collect();
-    assert_eq!(renames.len(), 1);
-    assert_eq!(renames[0]["method"], "tab.rename");
-    assert_eq!(
-        renames[0]["params"],
-        json!({"tab_id": "w1:t1", "label": "logs"})
-    );
-
-    let list =
-        common::body_json(common::send_get(common::test_app(), "/api/herdr/list").await).await;
-    assert_eq!(list["tabs"][0]["label"], "logs");
-    assert_eq!(
-        list["panes"][0]["pane_id"], "w1:p1",
-        "pane identity is unchanged"
-    );
+        .all(|call| call["params"].get("on").is_none()));
 }
 
 #[tokio::test]
-#[serial]
-async fn herdr_rename_rejects_blank_names_without_calling_herdr() {
-    let herdr = common::fake_herdr(|_, _| json!({}));
-    let resp = common::send_post_json(
-        common::test_app(),
-        "/api/herdr/rename",
-        json!({"kind": "workspace", "id": "w1", "label": "   "}),
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(common::body_json(resp).await["error"], "invalid_rename");
-    assert!(herdr.calls.lock().unwrap().is_empty());
+#[serial_test::serial]
+async fn mark_only_the_observed_turn_and_reject_remote_targets() {
+    let hc = common::fake_herdr(|m, _| match m {
+        "terminal.get" => {
+            json!({"status":{"app":"codex","state":"idle"},"turn":4,"labels":{"herdr.seen":"2"}})
+        }
+        "terminal.label" => json!({}),
+        _ => panic!("unexpected call"),
+    });
+    let app = common::test_app();
+    for (t, n, code) in [("t1", 3, 204), ("t1", 4, 204), ("box/t1", 4, 400)] {
+        assert_eq!(
+            common::send_post_json(
+                app.clone(),
+                "/api/herdr/seen",
+                json!({"terminal":t,"turn":n})
+            )
+            .await
+            .status(),
+            code
+        );
+    }
+    let calls = hc.calls.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[2]["params"]["labels"]["herdr.seen"], "4");
 }

@@ -153,11 +153,9 @@ async fn json_error_envelope_for_invalid_tmux_create() {
 }
 
 #[tokio::test]
-async fn json_error_envelope_for_invalid_herdr_focus() {
-    let resp = send_get(test_app(), "/api/herdr/focus").await;
-    assert_status(&resp, StatusCode::BAD_REQUEST);
-    let body = body_json(resp).await;
-    assert_eq!(body["error"], "missing_pane");
+async fn json_error_envelope_for_nonlocal_seen() {
+    let resp=common::send_post_json(test_app(),"/api/herdr/seen",serde_json::json!({"terminal":"devbox/t1","turn":1})).await;
+    assert_status(&resp,StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -194,7 +192,7 @@ async fn herdr_paste_requires_a_target_pane() {
 async fn herdr_paste_rejects_empty_text_before_contacting_herdr() {
     let resp = send_post_json(
         test_app(),
-        "/api/herdr/paste?pane=w1%3Ap1",
+        "/api/herdr/paste?pane=t1",
         serde_json::json!({ "text": "" }),
     )
     .await;

@@ -30,10 +30,10 @@ use std::{
     path::{Path, PathBuf},
     process::{Command as StdCommand, Stdio},
     sync::{
-        atomic::{AtomicU64, Ordering},
+
         Arc, Condvar, Mutex,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use tokio::sync::{broadcast, mpsc};
@@ -49,9 +49,9 @@ mod ws_link;
 
 use tmux_discovery::{DiscoverySnapshot, GitRootCache};
 use ws_link::{
-    closed_frame, heartbeat_frame, hello_frame, negotiate, parse_ack, parse_ping, pong_frame,
-    GateAction, LinkMode, OutputEncoder, OutputGate, CLIENT_IDLE_TIMEOUT, CLOSE_DRAIN_TIMEOUT, CONTROL_PREFIX,
-    FLOW_TICK_INTERVAL, HEARTBEAT_INTERVAL, INIT_MESSAGE_TIMEOUT, PING_INTERVAL,
+    heartbeat_frame, hello_frame, negotiate, parse_ping, pong_frame,
+    LinkMode, OutputEncoder, CLIENT_IDLE_TIMEOUT, CLOSE_DRAIN_TIMEOUT, CONTROL_PREFIX,
+    HEARTBEAT_INTERVAL, INIT_MESSAGE_TIMEOUT, PING_INTERVAL,
 };
 
 // ─── CLI ───────────────────────────────────────────────────────────────────
@@ -82,10 +82,10 @@ pub struct AppState {
     git_contexts: Arc<Mutex<HashMap<String, String>>>,
     tmux_snapshot: Arc<Mutex<DiscoverySnapshot>>,
     tmux_scan_trigger: Arc<tokio::sync::Notify>,
-    herdr_controllers: Arc<Mutex<HashMap<String, mpsc::Sender<HerdrInput>>>>,
+    core: herdr::Core,
+    herdr_controllers: Arc<Mutex<HashMap<String, Vec<mpsc::Sender<HerdrInput>>>>>,
     herdr_snapshot: Arc<Mutex<serde_json::Value>>,
     herdr_event_tx: broadcast::Sender<serde_json::Value>,
-    herdr_long_run_cache: Arc<Mutex<HashMap<u64, Option<u64>>>>,
 }
 
 impl AppState {
@@ -98,16 +98,16 @@ impl AppState {
             git_contexts: Arc::new(Mutex::new(HashMap::new())),
             tmux_snapshot: Arc::new(Mutex::new(DiscoverySnapshot::default())),
             tmux_scan_trigger: Arc::new(tokio::sync::Notify::new()),
+            core: herdr::Core::default(),
             herdr_controllers: Arc::new(Mutex::new(HashMap::new())),
             herdr_snapshot: Arc::new(Mutex::new(serde_json::json!({
                 "mux": "herdr",
-                "protocol": herdr::MIN_SUPPORTED_PROTOCOL,
+
                 "panes": [],
                 "workspaces": [],
                 "agents": [],
             }))),
             herdr_event_tx,
-            herdr_long_run_cache: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -240,18 +240,14 @@ fn build_router_with_cache(state: AppState, static_cache: static_cache::StaticCa
         .route("/api/tmux/pane-mode", get(api_tmux_pane_mode))
         .route("/api/tmux/capture-pane", get(api_tmux_capture_pane))
         .route("/api/tmux/page-up", get(api_tmux_page_up))
+        .route("/api/herdr/long-run", get(api_herdr_long_run))
+        .route("/api/herdr/seen", post(api_herdr_seen))
         .route("/api/herdr/list", get(api_herdr_list))
-        .route("/api/herdr/focus", get(api_herdr_focus))
-        .route("/api/herdr/chat", get(api_herdr_chat))
-        .route("/api/herdr/scroll", get(api_herdr_scroll))
         .route("/api/herdr/create", get(api_herdr_create))
         .route("/api/herdr/close", get(api_herdr_close))
         .route("/api/herdr/rename", post(api_herdr_rename))
         .route("/api/herdr/move", get(api_herdr_move))
-        .route("/api/herdr/long-run", get(api_herdr_long_run))
-        .route("/api/herdr/release", get(api_herdr_release))
         .route("/api/herdr/quick-shell", get(api_herdr_quick_shell))
-        .route("/api/herdr/pane-mode", get(api_herdr_pane_mode))
         .route("/api/herdr/capture-pane", get(api_herdr_capture_pane))
         .route("/api/herdr/page-up", get(api_herdr_page_up))
         .route("/api/herdr/paste", post(api_herdr_paste))
@@ -354,129 +350,21 @@ fn trigger_tmux_scan(state: &AppState) {
 fn start_herdr_events(state: AppState) {
     tokio::spawn(async move {
         loop {
-            match herdr::protocol_version().await {
-                Ok(protocol) if herdr::is_supported_protocol(protocol) => break,
-                Ok(protocol) => {
-                    tracing::error!(
-                        "Unsupported herdr protocol {}; expected at least {}",
-                        protocol,
-                        herdr::MIN_SUPPORTED_PROTOCOL
-                    );
-                }
-                Err(error) => tracing::warn!("Herdr protocol check failed: {}", error),
+            let result = run_herdr_event_session(&state).await;
+            if let Err(e) = result {
+                tracing::warn!("core subscription: {e}");
             }
-            tokio::time::sleep(Duration::from_secs(30)).await;
-        }
-
-        loop {
-            match run_herdr_event_session(&state).await {
-                Ok(()) => continue,
-                Err(error) => tracing::warn!("Herdr event subscription failed: {}", error),
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
         }
     });
 }
 
 async fn run_herdr_event_session(state: &AppState) -> Result<(), String> {
-    let snapshot = herdr::list().await?;
-    let pane_ids = herdr_pane_ids(&snapshot);
-    publish_herdr_snapshot(state, snapshot, None);
-
-    let mut subscription = herdr::EventSubscription::connect(&pane_ids).await?;
-    tracing::info!(
-        "Herdr events subscribed for {} pane{}",
-        pane_ids.len(),
-        if pane_ids.len() == 1 { "" } else { "s" }
-    );
-    let mut maintenance = tokio::time::interval(Duration::from_secs(2));
-    maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    maintenance.tick().await;
-    let mut status_overrides = HashMap::<String, String>::new();
-
+    let mut events = herdr::EventSubscription::connect().await?;
     loop {
-        tokio::select! {
-            event = subscription.next_event() => {
-                let event = event?;
-                if let Some((pane_id, status)) = herdr_status_event(&event) {
-                    status_overrides.insert(pane_id, status);
-                }
-                let mut snapshot = herdr::list().await?;
-                apply_herdr_status_overrides(&mut snapshot, &status_overrides);
-                let next_pane_ids = herdr_pane_ids(&snapshot);
-                publish_herdr_snapshot(state, snapshot, Some(event));
-                if next_pane_ids != pane_ids {
-                    return Ok(());
-                }
-            }
-            _ = maintenance.tick() => {
-                let mut snapshot = herdr::list().await?;
-                status_overrides.retain(|pane_id, status| {
-                    herdr_snapshot_status(&snapshot, pane_id).as_deref() != Some(status.as_str())
-                });
-                apply_herdr_status_overrides(&mut snapshot, &status_overrides);
-                let next_pane_ids = herdr_pane_ids(&snapshot);
-                publish_herdr_snapshot(state, snapshot, None);
-                if next_pane_ids != pane_ids {
-                    return Ok(());
-                }
-            }
-        }
+        publish_herdr_snapshot(state, state.core.list().await?, None);
+        events.changed().await?;
     }
-}
-
-fn herdr_status_event(event: &serde_json::Value) -> Option<(String, String)> {
-    if event.get("event")?.as_str()? != "pane.agent_status_changed" {
-        return None;
-    }
-    let data = event.get("data")?;
-    Some((
-        data.get("pane_id")?.as_str()?.to_string(),
-        data.get("agent_status")?.as_str()?.to_string(),
-    ))
-}
-
-fn apply_herdr_status_overrides(
-    snapshot: &mut serde_json::Value,
-    overrides: &HashMap<String, String>,
-) {
-    for collection in ["panes", "agents"] {
-        let Some(items) = snapshot
-            .get_mut(collection)
-            .and_then(serde_json::Value::as_array_mut)
-        else {
-            continue;
-        };
-        for item in items {
-            let Some(pane_id) = item
-                .get("pane_id")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string)
-            else {
-                continue;
-            };
-            if let Some(status) = overrides.get(&pane_id) {
-                item["agent_status"] = serde_json::Value::String(status.clone());
-            }
-        }
-    }
-}
-
-fn herdr_snapshot_status(snapshot: &serde_json::Value, pane_id: &str) -> Option<String> {
-    for collection in ["agents", "panes"] {
-        if let Some(status) = snapshot
-            .get(collection)
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .find(|item| item.get("pane_id").and_then(serde_json::Value::as_str) == Some(pane_id))
-            .and_then(|item| item.get("agent_status"))
-            .and_then(serde_json::Value::as_str)
-        {
-            return Some(status.to_string());
-        }
-    }
-    None
 }
 
 fn publish_herdr_snapshot(
@@ -497,19 +385,6 @@ fn publish_herdr_snapshot(
             "event": source_event,
         }));
     }
-}
-
-fn herdr_pane_ids(snapshot: &serde_json::Value) -> Vec<String> {
-    let mut pane_ids = snapshot
-        .get("panes")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|pane| pane.get("pane_id").and_then(serde_json::Value::as_str))
-        .map(str::to_string)
-        .collect::<Vec<_>>();
-    pane_ids.sort();
-    pane_ids
 }
 
 fn get_herdr_snapshot(state: &AppState) -> serde_json::Value {
@@ -625,7 +500,7 @@ async fn ws_handler(
 ) -> Response {
     match query.mux.as_deref() {
         Some("herdr") => {
-            let pane_id = match query.pane.filter(|pane| !pane.trim().is_empty()) {
+            let pane_id = match query.pane.filter(|pane| herdr::local_address(pane)) {
                 Some(pane_id) => pane_id,
                 None => {
                     return json_error(
@@ -653,7 +528,7 @@ async fn ws_handler(
 enum HerdrInput {
     Data(bytes::Bytes),
     Resize { cols: u16, rows: u16 },
-    RequestKeyframe,
+
     Release,
 }
 
@@ -696,7 +571,7 @@ async fn handle_herdr_terminal(socket: WebSocket, state: AppState, pane_id: Stri
             return;
         }
     };
-    let (_process, mut terminal_reader, mut terminal_writer) = controller.split();
+    let (_process, mut terminal_reader, terminal_writer) = controller.split();
 
     let (output_tx, mut output_rx) = mpsc::channel::<herdr::TerminalEvent>(256);
     let reader_output_tx = output_tx.clone();
@@ -725,20 +600,10 @@ async fn handle_herdr_terminal(socket: WebSocket, state: AppState, pane_id: Stri
     let (input_tx, mut input_rx) = mpsc::channel::<HerdrInput>(256);
     let writer_output_tx = output_tx.clone();
     let writer_task = tokio::spawn(async move {
-        let mut last_size = (init_cols, init_rows);
         while let Some(command) = input_rx.recv().await {
             let result = match command {
                 HerdrInput::Data(data) => terminal_writer.send_input(&data).await,
-                HerdrInput::Resize { cols, rows } => {
-                    let result = terminal_writer.resize(cols, rows).await;
-                    if result.is_ok() {
-                        last_size = (cols, rows);
-                    }
-                    result
-                }
-                HerdrInput::RequestKeyframe => {
-                    terminal_writer.resize(last_size.0, last_size.1).await
-                }
+                HerdrInput::Resize { cols, rows } => terminal_writer.resize(cols, rows).await,
                 HerdrInput::Release => {
                     let result = terminal_writer.release().await;
                     if result.is_ok() {
@@ -758,21 +623,17 @@ async fn handle_herdr_terminal(socket: WebSocket, state: AppState, pane_id: Stri
     drop(output_tx);
 
     if let Ok(mut controllers) = state.herdr_controllers.lock() {
-        controllers.insert(pane_id.clone(), input_tx.clone());
+        controllers
+            .entry(pane_id.clone())
+            .or_default()
+            .push(input_tx.clone());
     }
 
     // Pongs bypass output gating but still queue behind earlier output, so they
     // measure the latency the user actually feels on this link.
     let (control_tx, mut control_rx) = mpsc::channel::<bytes::Bytes>(16);
-    let acked = Arc::new(AtomicU64::new(0));
-    let ack_notify = Arc::new(tokio::sync::Notify::new());
-    let sender_acked = acked.clone();
-    let sender_ack_notify = ack_notify.clone();
-    let sender_input_tx = input_tx.clone();
     let mut sender_task = tokio::spawn(async move {
         let mut encoder = OutputEncoder::new(features.deflate);
-        let mut gate = OutputGate::new(features.flow);
-        let mut flow_tick = delayed_interval(FLOW_TICK_INTERVAL);
         let mut heartbeat = delayed_interval(HEARTBEAT_INTERVAL);
         let mut ping = delayed_interval(PING_INTERVAL);
         loop {
@@ -780,16 +641,6 @@ async fn handle_herdr_terminal(socket: WebSocket, state: AppState, pane_id: Stri
                 event = output_rx.recv() => match event {
                     Some(event) => event,
                     None => break,
-                },
-                _ = sender_ack_notify.notified(), if features.flow => {
-                    let action = gate.on_ack(sender_acked.swap(0, Ordering::Relaxed), Instant::now());
-                    if apply_gate_action(action, &sender_input_tx, &mut ws_sender).await { break; }
-                    continue;
-                },
-                _ = flow_tick.tick(), if features.flow => {
-                    let action = gate.on_tick(Instant::now());
-                    if apply_gate_action(action, &sender_input_tx, &mut ws_sender).await { break; }
-                    continue;
                 },
                 _ = heartbeat.tick(), if features.heartbeat => {
                     if ws_sender.send(Message::Binary(heartbeat_frame())).await.is_err() { break; }
@@ -805,33 +656,24 @@ async fn handle_herdr_terminal(socket: WebSocket, state: AppState, pane_id: Stri
                 },
             };
             match event {
-                herdr::TerminalEvent::Frame { bytes, full } => {
-                    if gate.on_frame(full, Instant::now()) == GateAction::Drop {
-                        continue;
-                    }
-                    match emit(&mut ws_sender, &mut encoder, &bytes).await {
-                        Ok(len) => gate.record_sent(len, Instant::now()),
-                        Err(_) => break,
+                herdr::TerminalEvent::Frame { bytes } => {
+                    if emit(&mut ws_sender, &mut encoder, &bytes).await.is_err() {
+                        break;
                     }
                 }
                 herdr::TerminalEvent::Closed(reason) => {
-                    if features.heartbeat && reason.to_lowercase().contains("taken over") {
-                        let _ = ws_sender
-                            .send(Message::Binary(closed_frame("taken_over")))
-                            .await;
-                    }
                     let mut frame = BytesMut::with_capacity(reason.len() + 32);
                     frame.put_u8(0x30);
                     frame.extend_from_slice(
                         format!("\r\n[Herdr] Connection closed: {}\r\n", reason).as_bytes(),
                     );
-                    let len = frame.len();
+
                     if ws_sender
                         .send(Message::Binary(frame.freeze()))
                         .await
-                        .is_ok()
+                        .is_err()
                     {
-                        gate.record_sent(len, Instant::now());
+                        break;
                     }
                     let _ = ws_sender
                         .send(Message::Close(Some(CloseFrame {
@@ -872,12 +714,6 @@ async fn handle_herdr_terminal(socket: WebSocket, state: AppState, pane_id: Stri
                                 rows: resize.rows,
                             }),
                         CONTROL_PREFIX => {
-                            if features.flow {
-                                if let Some(bytes) = parse_ack(&data[1..]) {
-                                    acked.fetch_max(bytes, Ordering::Relaxed);
-                                    ack_notify.notify_one();
-                                }
-                            }
                             if features.rtt {
                                 if let Some(id) = parse_ping(&data[1..]) {
                                     let _ = control_tx.try_send(pong_frame(id));
@@ -932,12 +768,11 @@ async fn handle_herdr_terminal(socket: WebSocket, state: AppState, pane_id: Stri
     reader_task.abort();
     let _ = reader_task.await;
     if let Ok(mut controllers) = state.herdr_controllers.lock() {
-        let should_remove = controllers
-            .get(&pane_id)
-            .map(|sender| sender.same_channel(&input_tx))
-            .unwrap_or(false);
-        if should_remove {
-            controllers.remove(&pane_id);
+        if let Some(viewers) = controllers.get_mut(&pane_id) {
+            viewers.retain(|s| !s.same_channel(&input_tx));
+            if viewers.is_empty() {
+                controllers.remove(&pane_id);
+            }
         }
     }
     drop(input_tx);
@@ -1321,31 +1156,6 @@ async fn handle_terminal(socket: WebSocket, state: AppState) {
     }).await;
 
     tracing::info!("Terminal session ended");
-}
-
-async fn apply_gate_action(
-    action: GateAction,
-    input: &mpsc::Sender<HerdrInput>,
-    sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
-) -> bool {
-    match action {
-        GateAction::RequestKeyframe => {
-            // Never await the writer while it may be waiting for the output reader.
-            let _ = input.try_send(HerdrInput::RequestKeyframe);
-            false
-        }
-        GateAction::Close => {
-            tracing::warn!("Herdr keyframe resync timed out");
-            let _ = sender
-                .send(Message::Close(Some(CloseFrame {
-                    code: close_code::ERROR,
-                    reason: "resync".into(),
-                })))
-                .await;
-            true
-        }
-        _ => false,
-    }
 }
 
 async fn emit(
@@ -2981,7 +2791,7 @@ fn apply_patch(git_root: &str, patch: &str, args: &[&str]) -> Result<String, Str
 // ─── GET /api/herdr/list ──────────────────────────────────────────────────
 
 async fn api_herdr_list(axum::extract::State(state): axum::extract::State<AppState>) -> Response {
-    match herdr::list().await {
+    match state.core.list().await {
         Ok(payload) => {
             publish_herdr_snapshot(&state, payload.clone(), None);
             Json(payload).into_response()
@@ -3013,27 +2823,15 @@ struct HerdrCloseQuery {
 
 #[derive(Deserialize)]
 struct HerdrQuickShellQuery {
+    direction:Option<String>,
     pane: Option<String>,
     cwd: Option<String>,
-    direction: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct HerdrPaneModeQuery {
-    pane: Option<String>,
-    mode: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct HerdrCaptureQuery {
     pane: Option<String>,
     lines: Option<u32>,
-}
-
-#[derive(Deserialize)]
-struct HerdrScrollQuery {
-    pane: Option<String>,
-    lines: i64,
 }
 
 #[derive(Deserialize)]
@@ -3057,84 +2855,33 @@ struct HerdrTranscriptQuery {
     session: Option<String>,
 }
 
-async fn api_herdr_focus(Query(query): Query<HerdrPaneQuery>) -> Response {
-    let pane_id = match required_herdr_pane(query.pane) {
-        Ok(pane_id) => pane_id,
-        Err(()) => return missing_herdr_pane_response(),
-    };
-    match herdr::request("pane.focus", serde_json::json!({ "pane_id": pane_id })).await {
-        Ok(result) => Json(serde_json::json!({
-            "success": true,
-            "paneId": pane_id,
-            "result": result,
-        }))
-        .into_response(),
-        Err(error) => herdr_operation_error("focus_failed", error),
-    }
+#[derive(Deserialize)]
+struct SeenRequest {
+    terminal: String,
+    turn: u64,
 }
-
-// ─── GET /api/herdr/chat ───────────────────────────────────────────────────
-
-async fn api_herdr_chat(Query(query): Query<HerdrPaneQuery>) -> Response {
-    let pane_id = match required_herdr_pane(query.pane) {
-        Ok(pane_id) => pane_id,
-        Err(()) => return missing_herdr_pane_response(),
-    };
-    if herdr::lens_root().await.is_none() {
-        return json_error(
-            "lens_unavailable",
-            "herdr-lens 没有安装、没有启用或没有编译，打不开会话视图",
-            StatusCode::NOT_FOUND,
-        );
+async fn api_herdr_seen(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Json(body): Json<SeenRequest>,
+) -> Response {
+    if !herdr::local_address(&body.terminal) {
+        return missing_herdr_pane_response();
     }
-    match herdr::open_lens_chat(&pane_id).await {
-        Ok(chat_pane_id) => Json(serde_json::json!({
-            "success": true,
-            "paneId": chat_pane_id,
-            "target": pane_id,
-        }))
-        .into_response(),
-        Err(error) => herdr_operation_error("chat_failed", error),
-    }
-}
-
-// ─── GET /api/herdr/scroll ─────────────────────────────────────────────────
-
-// Positive `lines` move toward older output, matching Herdr's offset_from_bottom.
-async fn api_herdr_scroll(Query(query): Query<HerdrScrollQuery>) -> Response {
-    let pane_id = match required_herdr_pane(query.pane) {
-        Ok(pane_id) => pane_id,
-        Err(()) => return missing_herdr_pane_response(),
-    };
-    let pane = match herdr::request("pane.get", serde_json::json!({ "pane_id": pane_id })).await {
-        Ok(result) => result,
-        Err(error) => return herdr_operation_error("scroll_failed", error),
-    };
-    let scroll = &pane["pane"]["scroll"];
-    let offset = scroll["offset_from_bottom"].as_u64().unwrap_or(0);
-    let max_offset = scroll["max_offset_from_bottom"].as_u64().unwrap_or(0);
-    let target = herdr_scroll_target(offset, max_offset, query.lines);
-    if target != offset {
-        let params = serde_json::json!({ "pane_id": pane_id, "offset_from_bottom": target });
-        if let Err(error) = herdr::request("pane.scroll", params).await {
-            return herdr_operation_error("scroll_failed", error);
+    let result=async{
+        let record=state.core.request("terminal.get",serde_json::json!({"terminal":body.terminal})).await?;
+        if !record["status"].is_null() && record["turn"]==body.turn && record["labels"]["herdr.seen"].as_str().and_then(|s|s.parse::<u64>().ok()).is_none_or(|t|t<body.turn){
+            state.core.request("terminal.label",serde_json::json!({"terminal":body.terminal,"labels":{"herdr.seen":body.turn.to_string()}})).await?;
         }
+        Ok::<_,String>(())
+    }.await;
+    match result {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => herdr_operation_error("seen_failed", e),
     }
-    Json(serde_json::json!({
-        "success": true,
-        "paneId": pane_id,
-        "offsetFromBottom": target,
-    }))
-    .into_response()
 }
-
-fn herdr_scroll_target(offset: u64, max_offset: u64, lines: i64) -> u64 {
-    offset.saturating_add_signed(lines).min(max_offset)
-}
-
-// ─── POST /api/herdr/paste ─────────────────────────────────────────────────────
 
 async fn api_herdr_paste(
+    axum::extract::State(state): axum::extract::State<AppState>,
     Query(query): Query<HerdrPaneQuery>,
     Json(body): Json<HerdrPasteRequest>,
 ) -> Response {
@@ -3151,48 +2898,38 @@ async fn api_herdr_paste(
     }
 
     let byte_length = body.text.len();
-    let result = match herdr::request(
-        "pane.send_text",
-        serde_json::json!({
-            "pane_id": pane_id,
-            "text": bracketed_paste_text(&body.text),
-        }),
-    )
-    .await
-    {
-        Ok(result) => result,
-        Err(error) => return herdr_operation_error("paste_failed", error),
+    let Some(sender) = active_herdr_controller(&state, &pane_id) else {
+        return json_error(
+            "detached",
+            "Attach this terminal to paste",
+            StatusCode::CONFLICT,
+        );
     };
+    let mut paste = bracketed_paste_text(&body.text);
     if body.submit {
-        // Give the agent a moment to finish handling the paste before Enter arrives.
-        tokio::time::sleep(HERDR_SUBMIT_DELAY).await;
-        if let Err(error) = herdr::request(
-            "pane.send_keys",
-            serde_json::json!({ "pane_id": pane_id, "keys": ["enter"] }),
-        )
-        .await
-        {
-            return herdr_operation_error("submit_failed", error);
-        }
+        paste.push('\r')
+    }
+    if sender.send(HerdrInput::Data(paste.into())).await.is_err() {
+        return herdr_operation_error("paste_failed", "terminal disconnected".into());
     }
     Json(serde_json::json!({
         "success": true,
         "paneId": pane_id,
         "byteLength": byte_length,
         "submitted": body.submit,
-        "result": result,
     }))
     .into_response()
 }
-
-const HERDR_SUBMIT_DELAY: Duration = Duration::from_millis(150);
 
 fn bracketed_paste_text(text: &str) -> String {
     let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
     format!("\x1b[200~{}\x1b[201~", normalized)
 }
 
-async fn api_herdr_create(Query(query): Query<HerdrCreateQuery>) -> Response {
+async fn api_herdr_create(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Query(query): Query<HerdrCreateQuery>,
+) -> Response {
     let name = query.name.filter(|name| !name.trim().is_empty());
     let workspace_id = query
         .workspace
@@ -3205,86 +2942,34 @@ async fn api_herdr_create(Query(query): Query<HerdrCreateQuery>) -> Response {
             StatusCode::BAD_REQUEST,
         );
     }
-    let mut params = serde_json::json!({ "focus": true });
-    if let Some(name) = name {
-        params["label"] = serde_json::Value::String(name);
-    }
-    if let Some(cwd) = query.cwd.filter(|cwd| !cwd.trim().is_empty()) {
-        params["cwd"] = serde_json::Value::String(cwd);
-    }
-    let Some(workspace_id) = workspace_id else {
-        return match herdr::request("workspace.create", params).await {
-            Ok(result) => Json(serde_json::json!({
-                "success": true,
-                "paneId": find_herdr_pane_id(&result),
-                "result": result,
-            }))
-            .into_response(),
-            Err(error) => herdr_operation_error("create_failed", error),
-        };
-    };
-
-    // tab.create only returns tab metadata, so resolve the new tab's root pane separately.
-    params["workspace_id"] = serde_json::Value::String(workspace_id.clone());
-    let result = match herdr::request("tab.create", params).await {
-        Ok(result) => result,
-        Err(error) => return herdr_operation_error("create_failed", error),
-    };
-    let tab_id = result
-        .pointer("/tab/tab_id")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_string);
-    let pane_id = match tab_id.as_deref() {
-        Some(tab_id) => herdr::request(
-            "pane.list",
-            serde_json::json!({ "workspace_id": workspace_id }),
-        )
-        .await
-        .ok()
-        .and_then(|panes| find_herdr_tab_pane_id(&panes, tab_id)),
-        None => None,
-    };
-    Json(serde_json::json!({
-        "success": true,
-        "tabId": tab_id,
-        "paneId": pane_id,
-        "result": result,
-    }))
-    .into_response()
-}
-
-async fn api_herdr_close(Query(query): Query<HerdrCloseQuery>) -> Response {
-    let (method, params, target) = match (query.pane, query.workspace) {
-        (Some(pane_id), None) if !pane_id.trim().is_empty() => (
-            "pane.close",
-            serde_json::json!({ "pane_id": pane_id }),
-            pane_id,
-        ),
-        (None, Some(workspace_id)) if !workspace_id.trim().is_empty() => (
-            "workspace.close",
-            serde_json::json!({ "workspace_id": workspace_id }),
-            workspace_id,
-        ),
-        _ => {
-            return json_error(
-                "missing_target",
-                "Exactly one pane or workspace target is required",
-                StatusCode::BAD_REQUEST,
-            )
-        }
-    };
-    match herdr::request(method, params).await {
-        Ok(result) => Json(serde_json::json!({
-            "success": true,
-            "target": target,
-            "result": result,
-        }))
-        .into_response(),
-        Err(error) => herdr_operation_error("close_failed", error),
+    match herdr::layout::create(
+        &state.core,
+        workspace_id.as_deref(),
+        name.as_deref().unwrap_or(""),
+        query.cwd.as_deref(),
+    )
+    .await
+    {
+        Ok(address) => Json(serde_json::json!({"success":true,"paneId":address})).into_response(),
+        Err(e) => herdr_operation_error("create_failed", e),
     }
 }
-
-// ─── POST /api/herdr/rename ───────────────────────────────────────────────
+async fn api_herdr_close(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Query(q): Query<HerdrCloseQuery>,
+) -> Response {
+    if q.pane.is_some() == q.workspace.is_some() {
+        return json_error(
+            "missing_target",
+            "Select one local target",
+            StatusCode::BAD_REQUEST,
+        );
+    }
+    match herdr::layout::close(&state.core, q.pane, q.workspace).await {
+        Ok(()) => Json(serde_json::json!({"success":true})).into_response(),
+        Err(e) => herdr_operation_error("close_failed", e),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -3300,58 +2985,24 @@ struct HerdrRenameRequest {
     label: String,
 }
 
-/// Maps a rename request onto the one Herdr method that owns that name; pane ids never qualify.
-fn herdr_rename_call(
-    request: &HerdrRenameRequest,
-) -> Result<(&'static str, serde_json::Value), &'static str> {
-    let id = request.id.trim();
-    let label = request.label.trim();
-    if id.is_empty() {
-        return Err("A workspace or tab id is required");
-    }
-    if label.is_empty() {
-        return Err("Name cannot be empty");
-    }
-    Ok(match request.kind {
-        HerdrRenameKind::Workspace => (
-            "workspace.rename",
-            serde_json::json!({ "workspace_id": id, "label": label }),
-        ),
-        HerdrRenameKind::Tab => (
-            "tab.rename",
-            serde_json::json!({ "tab_id": id, "label": label }),
-        ),
-    })
-}
-
 async fn api_herdr_rename(
     axum::extract::State(state): axum::extract::State<AppState>,
-    Json(body): Json<HerdrRenameRequest>,
+    Json(q): Json<HerdrRenameRequest>,
 ) -> Response {
-    let (method, params) = match herdr_rename_call(&body) {
-        Ok(call) => call,
-        Err(message) => return json_error("invalid_rename", message, StatusCode::BAD_REQUEST),
+    let kind = match q.kind {
+        HerdrRenameKind::Workspace => "workspace",
+        HerdrRenameKind::Tab => "tab",
     };
-    let result = match herdr::request(method, params).await {
-        Ok(result) => result,
-        Err(error) => return herdr_operation_error("rename_failed", error),
-    };
-    // Push the new name to SSE clients now instead of waiting for Herdr's event round-trip.
-    match herdr::list().await {
-        Ok(snapshot) => publish_herdr_snapshot(&state, snapshot, None),
-        Err(error) => tracing::warn!("Failed to refresh herdr snapshot after rename: {}", error),
-    }
-    Json(serde_json::json!({
-        "success": true,
-        "kind": body.kind,
-        "id": body.id.trim(),
-        "label": body.label.trim(),
-        "result": result,
-    }))
-    .into_response()
+    layout_response(
+        herdr::layout::change(&state.core, kind, &q.id, Some(q.label.trim()), None).await,
+    )
 }
-
-// ─── GET /api/herdr/move ──────────────────────────────────────────────────
+fn layout_response(r: Result<(), String>) -> Response {
+    match r {
+        Ok(()) => Json(serde_json::json!({"success":true})).into_response(),
+        Err(e) => herdr_operation_error("layout_failed", e),
+    }
+}
 
 #[derive(Deserialize)]
 struct HerdrMoveQuery {
@@ -3360,54 +3011,24 @@ struct HerdrMoveQuery {
     index: Option<u64>,
 }
 
-/// Maps a move onto Herdr's own ordering, so the sidebar and the Herdr TUI share one order.
-/// `index` is Herdr's insertion boundary, counted before the moved item is taken out.
-fn herdr_move_call(
-    query: &HerdrMoveQuery,
-) -> Result<(&'static str, serde_json::Value), &'static str> {
-    let index = query.index.ok_or("index is required")?;
-    let nonblank = |value: &Option<String>| {
-        value
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-    };
-    match (nonblank(&query.tab), nonblank(&query.workspace)) {
-        (Some(tab_id), None) => Ok((
-            "tab.move",
-            serde_json::json!({ "tab_id": tab_id, "insert_index": index }),
-        )),
-        (None, Some(workspace_id)) => Ok((
-            "workspace.move",
-            serde_json::json!({ "workspace_id": workspace_id, "insert_index": index }),
-        )),
-        _ => Err("Exactly one tab or workspace target is required"),
-    }
-}
-
 async fn api_herdr_move(
     axum::extract::State(state): axum::extract::State<AppState>,
-    Query(query): Query<HerdrMoveQuery>,
+    Query(q): Query<HerdrMoveQuery>,
 ) -> Response {
-    let (method, params) = match herdr_move_call(&query) {
-        Ok(call) => call,
-        Err(message) => return json_error("invalid_move", message, StatusCode::BAD_REQUEST),
+    let (kind, id, index) = match (q.workspace, q.tab, q.index) {
+        (Some(s), None, Some(i)) => ("workspace", s, i),
+        (None, Some(t), Some(i)) => ("tab", t, i),
+        _ => {
+            return json_error(
+                "invalid_target",
+                "expected one target and an index",
+                StatusCode::BAD_REQUEST,
+            )
+        }
     };
-    let result = match herdr::request(method, params).await {
-        Ok(result) => result,
-        Err(error) => return herdr_operation_error("move_failed", error),
-    };
-    match herdr::list().await {
-        Ok(snapshot) => publish_herdr_snapshot(&state, snapshot, None),
-        Err(error) => tracing::warn!("Failed to refresh herdr snapshot after move: {}", error),
-    }
-    Json(serde_json::json!({ "success": true, "result": result })).into_response()
+    layout_response(herdr::layout::change(&state.core, kind, &id, None, Some(index as usize)).await)
 }
 
-// ─── GET /api/herdr/long-run ──────────────────────────────────────────────
-
-/// Claude Code compacts later when started with a wider window in this variable.
 const LONG_RUN_ENV: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 
 /// The window a value names, in tokens: digits, or a `k` / `m` shorthand as Claude Code reads it.
@@ -3436,417 +3057,130 @@ fn long_run_window(environ: &[u8]) -> Option<u64> {
         .and_then(compact_window)
 }
 
-fn is_claude_executable(value: Option<&str>) -> bool {
-    value
-        .and_then(|value| value.rsplit('/').next())
-        .is_some_and(|name| name == "claude")
-}
-
-/// The pid of the one Claude process in a pane's foreground; none when there are several.
-fn claude_pane_pid(process_info: &serde_json::Value) -> Option<u64> {
-    let processes = process_info
-        .pointer("/process_info/foreground_processes")?
-        .as_array()?;
-    let mut claude = processes.iter().filter(|process| {
-        let text = |key: &str| process.get(key).and_then(serde_json::Value::as_str);
-        let argv0 = process
-            .pointer("/argv/0")
-            .and_then(serde_json::Value::as_str);
-        is_claude_executable(text("name"))
-            || is_claude_executable(text("argv0"))
-            || is_claude_executable(argv0)
-    });
-    let pid = claude.next()?.get("pid")?.as_u64()?;
-    claude.next().is_none().then_some(pid)
-}
-
-/// Pane id → auto-compact window for each Claude pane started with one. Reads the process's
-/// own environment (Linux `/proc`), so a session started by hand with the variable counts too.
 async fn api_herdr_long_run(
     axum::extract::State(state): axum::extract::State<AppState>,
 ) -> Response {
-    let agents = match herdr::request("agent.list", serde_json::json!({})).await {
-        Ok(agents) => agents,
-        Err(error) => return herdr_operation_error("long_run_failed", error),
-    };
-    let claude_panes: Vec<String> = agents
-        .get("agents")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|agent| agent.get("agent").and_then(serde_json::Value::as_str) == Some("claude"))
-        .filter_map(|agent| agent.get("pane_id").and_then(serde_json::Value::as_str))
-        .map(str::to_string)
-        .collect();
-    let lookups = claude_panes.into_iter().map(|pane_id| {
-        let cache = state.herdr_long_run_cache.clone();
-        async move {
-            let info = herdr::request(
-                "pane.process_info",
-                serde_json::json!({ "pane_id": pane_id }),
-            )
-            .await
-            .ok()?;
-            let pid = claude_pane_pid(&info)?;
-            // A process's environment never changes after exec: one read per pid.
-            if let Some(size) = cache.lock().ok().and_then(|cache| cache.get(&pid).copied()) {
-                return size.map(|size| (pane_id, size));
-            }
-            // Unreadable now (a process still starting): asked again next time.
-            let environ = tokio::task::spawn_blocking(move || {
-                std::fs::read(format!("/proc/{}/environ", pid))
-            })
-            .await
-            .ok()?
-            .ok()?;
-            let size = long_run_window(&environ);
-            if let Ok(mut cache) = cache.lock() {
-                if cache.len() > 512 {
-                    cache.clear();
-                }
-                cache.insert(pid, size);
-            }
-            size.map(|size| (pane_id, size))
-        }
-    });
-    let panes: serde_json::Map<String, serde_json::Value> = futures_util::future::join_all(lookups)
+    let records = match state
+        .core
+        .request("terminal.list", serde_json::json!({}))
         .await
-        .into_iter()
-        .flatten()
-        .map(|(pane_id, size)| (pane_id, serde_json::Value::from(size)))
-        .collect();
-    Json(serde_json::json!({ "panes": panes })).into_response()
-}
-
-async fn api_herdr_release(
-    axum::extract::State(state): axum::extract::State<AppState>,
-    Query(query): Query<HerdrPaneQuery>,
-) -> Response {
-    let pane_id = match required_herdr_pane(query.pane) {
-        Ok(pane_id) => pane_id,
-        Err(()) => return missing_herdr_pane_response(),
-    };
-    match active_herdr_controller(&state, &pane_id) {
-        Some(sender) => match sender.send(HerdrInput::Release).await {
-            Ok(()) => {
-                Json(serde_json::json!({ "success": true, "paneId": pane_id })).into_response()
-            }
-            Err(error) => herdr_operation_error("release_failed", error.to_string()),
-        },
-        None => json_error(
-            "controller_not_found",
-            "No active rust-terminal controller for this pane",
-            StatusCode::CONFLICT,
-        ),
-    }
-}
-
-async fn api_herdr_quick_shell(Query(query): Query<HerdrQuickShellQuery>) -> Response {
-    let pane_id = match required_herdr_pane(query.pane) {
-        Ok(pane_id) => pane_id,
-        Err(()) => return missing_herdr_pane_response(),
-    };
-    let direction = query.direction.unwrap_or_else(|| "right".to_string());
-    if direction != "right" && direction != "down" {
-        return json_error(
-            "invalid_direction",
-            "direction must be right or down",
-            StatusCode::BAD_REQUEST,
-        );
-    }
-    let mut params = serde_json::json!({
-        "target_pane_id": pane_id,
-        "direction": direction,
-        "focus": true,
-    });
-    if let Some(cwd) = query.cwd.filter(|cwd| !cwd.trim().is_empty()) {
-        params["cwd"] = serde_json::Value::String(cwd);
-    }
-    match herdr::request("pane.split", params).await {
-        Ok(result) => Json(serde_json::json!({
-            "success": true,
-            "mode": "split",
-            "paneId": find_herdr_pane_id(&result),
-            "result": result,
-        }))
-        .into_response(),
-        Err(error) => herdr_operation_error("quick_shell_failed", error),
-    }
-}
-
-async fn api_herdr_pane_mode(Query(query): Query<HerdrPaneModeQuery>) -> Response {
-    let pane_id = match required_herdr_pane(query.pane) {
-        Ok(pane_id) => pane_id,
-        Err(()) => return missing_herdr_pane_response(),
-    };
-    let mode = query.mode.unwrap_or_else(|| "toggle".to_string());
-    if !matches!(mode.as_str(), "toggle" | "on" | "off") {
-        return json_error(
-            "invalid_mode",
-            "mode must be toggle, on, or off",
-            StatusCode::BAD_REQUEST,
-        );
-    }
-    match herdr::request(
-        "pane.zoom",
-        serde_json::json!({ "pane_id": pane_id, "mode": mode }),
-    )
-    .await
     {
-        Ok(result) => Json(serde_json::json!({
-            "success": true,
-            "paneId": pane_id,
-            "mode": mode,
-            "result": result,
-        }))
-        .into_response(),
-        Err(error) => herdr_operation_error("pane_mode_failed", error),
-    }
-}
-
-async fn api_herdr_capture_pane(Query(query): Query<HerdrCaptureQuery>) -> Response {
-    let pane_id = match required_herdr_pane(query.pane) {
-        Ok(pane_id) => pane_id,
-        Err(()) => return missing_herdr_pane_response(),
+        Ok(v) => v,
+        Err(e) => return herdr_operation_error("long_run_failed", e),
     };
-    let lines = query.lines.unwrap_or(1000).clamp(1, 10000);
-    match herdr::request(
-        "pane.read",
-        serde_json::json!({
-            "pane_id": pane_id,
-            "source": "recent",
-            "lines": lines,
-            "strip_ansi": true,
-            "format": "text",
-        }),
-    )
-    .await
-    {
-        Ok(result) => {
-            let text = result
-                .get("read")
-                .and_then(|read| read.get("text"))
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default();
-            Json(serde_json::json!({
-                "lines": text.lines().collect::<Vec<_>>(),
-                "paneId": pane_id,
-                "result": result,
-            }))
-            .into_response()
-        }
-        Err(error) => herdr_operation_error("capture_failed", error),
-    }
-}
-
-// Herdr's `recent` reads never exceed this many rows, whatever `lines` asks for.
-const HERDR_RECENT_ROWS: u32 = 1000;
-const HISTORY_PAGE_ROWS: u64 = 200;
-
-/// `before` counts rows already loaded from the bottom; 0 asks for the newest window.
-async fn api_herdr_page_up(Query(query): Query<HerdrPageQuery>) -> Response {
-    let pane_id = match required_herdr_pane(query.pane) {
-        Ok(pane_id) => pane_id,
-        Err(()) => return missing_herdr_pane_response(),
-    };
-    let scroll = match herdr_pane_scroll(&pane_id).await {
-        Ok(scroll) => scroll,
-        Err(error) => return herdr_operation_error("capture_failed", error),
-    };
-    let before = query.before.unwrap_or(0);
-    let outcome = if before == 0 {
-        herdr_recent_window(&pane_id, scroll).await
-    } else {
-        herdr_history_page(&pane_id, scroll, before).await
-    };
-    match outcome {
-        Ok((lines, cursor)) => Json(serde_json::json!({
-            "success": true,
-            "paneId": pane_id,
-            "lines": lines,
-            "cursor": cursor,
-            "hasMore": cursor < scroll.total_rows(),
-        }))
-        .into_response(),
-        Err(error) => herdr_operation_error("capture_failed", error),
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct HerdrScroll {
-    offset: u64,
-    max_offset: u64,
-    rows: u64,
-}
-
-impl HerdrScroll {
-    fn total_rows(self) -> u64 {
-        self.max_offset + self.rows
-    }
-}
-
-async fn herdr_pane_scroll(pane_id: &str) -> Result<HerdrScroll, String> {
-    let result = herdr::request("pane.get", serde_json::json!({ "pane_id": pane_id })).await?;
-    let scroll = result
-        .pointer("/pane/scroll")
-        .ok_or_else(|| "herdr pane.get did not include scroll state".to_string())?;
-    let field = |key: &str| scroll.get(key).and_then(serde_json::Value::as_u64);
-    Ok(HerdrScroll {
-        offset: field("offset_from_bottom").unwrap_or(0),
-        max_offset: field("max_offset_from_bottom").unwrap_or(0),
-        rows: field("viewport_rows").unwrap_or(24).max(1),
-    })
-}
-
-async fn herdr_read_text(
-    pane_id: &str,
-    source: &str,
-    lines: Option<u32>,
-) -> Result<String, String> {
-    let mut params = serde_json::json!({
-        "pane_id": pane_id,
-        "source": source,
-        "strip_ansi": true,
-        "format": "text",
-    });
-    if let Some(lines) = lines {
-        params["lines"] = serde_json::json!(lines);
-    }
-    let result = herdr::request("pane.read", params).await?;
-    Ok(result
-        .pointer("/read/text")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .to_string())
-}
-
-/// Newest rows as logical lines, read without touching the live viewport.
-async fn herdr_recent_window(
-    pane_id: &str,
-    scroll: HerdrScroll,
-) -> Result<(Vec<String>, u64), String> {
-    let (unwrapped, wrapped) = tokio::try_join!(
-        herdr_read_text(pane_id, "recent_unwrapped", Some(HERDR_RECENT_ROWS)),
-        herdr_read_text(pane_id, "recent", Some(HERDR_RECENT_ROWS)),
-    )?;
-    let loaded_rows = (wrapped.lines().count() as u64).min(scroll.total_rows());
-    Ok((
-        unwrapped
-            .lines()
-            .map(|line| line.trim_end().to_string())
-            .collect(),
-        loaded_rows,
-    ))
-}
-
-/// Rows older than `recent` are only reachable through `visible`, so scroll there,
-/// read screen by screen and put the viewport back where the user left it.
-async fn herdr_history_page(
-    pane_id: &str,
-    scroll: HerdrScroll,
-    before: u64,
-) -> Result<(Vec<String>, u64), String> {
-    let total = scroll.total_rows();
-    let windows = history_windows(total, scroll.rows, before, HISTORY_PAGE_ROWS);
-    if windows.is_empty() {
-        return Ok((Vec::new(), total));
-    }
-    let mut chunks = Vec::new();
-    let mut read_error = None;
-    for window in &windows {
-        let read = async {
-            herdr::request(
-                "pane.scroll",
-                serde_json::json!({ "pane_id": pane_id, "offset_from_bottom": window.offset }),
-            )
-            .await?;
-            herdr_read_text(pane_id, "visible", None).await
+    let mut panes = serde_json::Map::new();
+    for r in records["terminals"].as_array().into_iter().flatten() {
+        let Some(addr) = r["address"].as_str().filter(|a| herdr::local_address(a)) else {
+            continue;
         };
-        match read.await {
-            Ok(text) => {
-                let rows: Vec<&str> = text.lines().collect();
-                chunks.push(
-                    (window.skip..window.skip + window.take)
-                        .map(|index| {
-                            rows.get(index)
-                                .copied()
-                                .unwrap_or("")
-                                .trim_end()
-                                .to_string()
-                        })
-                        .collect::<Vec<_>>(),
-                );
-            }
-            Err(error) => {
-                read_error = Some(error);
-                break;
+        if r["status"]["app"] != "claude-code" {
+            continue;
+        }
+        if let Some(pid) = r["foreground"]["pid"].as_u64() {
+            if let Ok(data) = tokio::fs::read(format!("/proc/{pid}/environ")).await {
+                if let Some(size) = long_run_window(&data) {
+                    panes.insert(addr.into(), size.into());
+                }
             }
         }
     }
-    if let Err(error) = herdr::request(
-        "pane.scroll",
-        serde_json::json!({ "pane_id": pane_id, "offset_from_bottom": scroll.offset }),
-    )
-    .await
+    Json(serde_json::json!({"panes":panes})).into_response()
+}
+async fn api_herdr_quick_shell(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Query(q): Query<HerdrQuickShellQuery>,
+) -> Response {
+    let Ok(a) = required_herdr_pane(q.pane) else {
+        return missing_herdr_pane_response();
+    };
+    let axis = match q.direction.as_deref().unwrap_or("right") {
+        "right" => "row",
+        "down" => "column",
+        _ => {
+            return json_error(
+                "invalid_direction",
+                "expected right or down",
+                StatusCode::BAD_REQUEST,
+            )
+        }
+    };
+    match herdr::layout::split(&state.core, &a, axis, q.cwd.as_deref()).await {
+        Ok(address) => Json(serde_json::json!({"success":true,"mode":"split","paneId":address}))
+            .into_response(),
+        Err(e) => herdr_operation_error("split_failed", e),
+    }
+}
+async fn api_herdr_capture_pane(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Query(q): Query<HerdrCaptureQuery>,
+) -> Response {
+    let Ok(a) = required_herdr_pane(q.pane) else {
+        return missing_herdr_pane_response();
+    };
+    match state
+        .core
+        .request(
+            "terminal.read",
+            serde_json::json!({"terminal":a,"lines":q.lines.unwrap_or(1000).min(10000)}),
+        )
+        .await
     {
-        tracing::warn!(
-            "Failed to restore herdr viewport for {}: {}",
-            pane_id,
-            error
-        );
+        Ok(v) => {
+            Json(serde_json::json!({"success":true,"text":v["text"],"paneId":a})).into_response()
+        }
+        Err(e) => herdr_operation_error("read_failed", e),
     }
-    if let Some(error) = read_error {
-        return Err(error);
-    }
-    let loaded: u64 = windows.iter().map(|window| window.take as u64).sum();
-    chunks.reverse();
-    Ok((chunks.concat(), before + loaded))
 }
-
-#[derive(Debug, PartialEq)]
-struct HistoryWindow {
-    /// Scroll position whose visible screen contains the rows.
-    offset: u64,
-    /// Rows to drop from the top of that screen, then rows to keep.
-    skip: usize,
-    take: usize,
-}
-
-/// Splits the `page` rows just above the `before` rows already loaded into screens,
-/// newest first. Rows are indexed from the top of the scrollback.
-fn history_windows(total: u64, rows: u64, before: u64, page: u64) -> Vec<HistoryWindow> {
-    let rows = rows.max(1);
-    let hi = total.saturating_sub(before);
-    let lo = hi.saturating_sub(page);
-    let mut windows = Vec::new();
-    let mut cursor = hi;
-    while cursor > lo {
-        let start = cursor.saturating_sub(rows);
-        let keep_from = start.max(lo);
-        windows.push(HistoryWindow {
-            offset: total.saturating_sub(start + rows),
-            skip: (keep_from - start) as usize,
-            take: (cursor - keep_from) as usize,
-        });
-        cursor = keep_from;
+const HISTORY_PAGE_ROWS: u64 = 200;
+async fn api_herdr_page_up(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Query(q): Query<HerdrPageQuery>,
+) -> Response {
+    let Ok(a) = required_herdr_pane(q.pane) else {
+        return missing_herdr_pane_response();
+    };
+    let before = q.before.unwrap_or(0).min(10000) as usize;
+    let count = if before == 0 { 1000 } else { 200 };
+    match state
+        .core
+        .request(
+            "terminal.read",
+            serde_json::json!({"terminal":a,"lines":(before+count+1).min(10000)}),
+        )
+        .await
+    {
+        Ok(v) => {
+            let rows: Vec<_> = v["text"].as_str().unwrap_or("").lines().collect();
+            let end = rows.len().saturating_sub(before);
+            let start = end.saturating_sub(count);
+            Json(serde_json::json!({"success":true,"paneId":a,"lines":rows[start..end],"cursor":before+end-start,"hasMore":start>0 && before+count<10000})).into_response()
+        }
+        Err(e) => herdr_operation_error("read_failed", e),
     }
-    windows
 }
 
 // ─── GET /api/herdr/transcript ─────────────────────────────────────────────
 
-async fn api_herdr_transcript(Query(query): Query<HerdrTranscriptQuery>) -> Response {
+async fn api_herdr_transcript(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Query(query): Query<HerdrTranscriptQuery>,
+) -> Response {
     let pane_id = match required_herdr_pane(query.pane) {
         Ok(pane_id) => pane_id,
         Err(()) => return missing_herdr_pane_response(),
     };
-    let pane = match herdr::request("pane.get", serde_json::json!({ "pane_id": pane_id })).await {
-        Ok(result) => result
-            .get("pane")
-            .cloned()
-            .unwrap_or(serde_json::Value::Null),
-        Err(error) => return herdr_operation_error("herdr_unavailable", error),
+    let record = match state
+        .core
+        .request("terminal.get", serde_json::json!({"terminal":pane_id}))
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => return herdr_operation_error("terminal_unavailable", e),
     };
+    let mut pane = herdr::layout::pane_record(&record);
+    if let Some(id) = transcript::foreground_session_id(&record).await {
+        pane["agent_session"] = serde_json::json!({"kind":"id","value":id});
+    }
     let agent_status = pane
         .get("agent_status")
         .and_then(serde_json::Value::as_str)
@@ -3910,7 +3244,7 @@ async fn api_herdr_transcript(Query(query): Query<HerdrTranscriptQuery>) -> Resp
 }
 
 fn required_herdr_pane(pane: Option<String>) -> Result<String, ()> {
-    pane.filter(|pane| !pane.trim().is_empty()).ok_or(())
+    pane.filter(|pane| herdr::local_address(pane)).ok_or(())
 }
 
 fn missing_herdr_pane_response() -> Response {
@@ -3918,40 +3252,19 @@ fn missing_herdr_pane_response() -> Response {
 }
 
 fn active_herdr_controller(state: &AppState, pane_id: &str) -> Option<mpsc::Sender<HerdrInput>> {
-    state
-        .herdr_controllers
-        .lock()
-        .ok()
-        .and_then(|controllers| controllers.get(pane_id).cloned())
+    state.herdr_controllers.lock().ok().and_then(|controllers| {
+        controllers
+            .get(pane_id)?
+            .iter()
+            .rev()
+            .find(|s| !s.is_closed())
+            .cloned()
+    })
 }
 
 fn herdr_operation_error(code: &str, error: String) -> Response {
     tracing::warn!("herdr operation failed: {}", error);
     json_error(code, &error, StatusCode::BAD_GATEWAY)
-}
-
-fn find_herdr_pane_id(value: &serde_json::Value) -> Option<String> {
-    match value {
-        serde_json::Value::Object(object) => {
-            if let Some(pane_id) = object.get("pane_id").and_then(serde_json::Value::as_str) {
-                return Some(pane_id.to_string());
-            }
-            object.values().find_map(find_herdr_pane_id)
-        }
-        serde_json::Value::Array(values) => values.iter().find_map(find_herdr_pane_id),
-        _ => None,
-    }
-}
-
-fn find_herdr_tab_pane_id(panes: &serde_json::Value, tab_id: &str) -> Option<String> {
-    panes
-        .get("panes")?
-        .as_array()?
-        .iter()
-        .filter(|pane| pane.get("tab_id").and_then(serde_json::Value::as_str) == Some(tab_id))
-        .max_by_key(|pane| pane.get("focused").and_then(serde_json::Value::as_bool) == Some(true))
-        .and_then(|pane| pane.get("pane_id").and_then(serde_json::Value::as_str))
-        .map(str::to_string)
 }
 
 fn get_current_tmux_session(client_tty: Option<&str>) -> Option<String> {
@@ -6754,198 +6067,6 @@ mod tests {
     }
 
     #[test]
-    fn herdr_snapshot_helper_sorts_pane_ids() {
-        let mut snapshot = serde_json::json!({
-            "panes": [
-                { "pane_id": "w2:p1", "agent_status": "unknown" },
-                { "pane_id": "w1:p1", "agent_status": "idle" },
-            ],
-            "agents": [
-                { "pane_id": "w2:p1", "agent_status": "working" },
-            ],
-        });
-        assert_eq!(herdr_pane_ids(&snapshot), vec!["w1:p1", "w2:p1"]);
-        let event = serde_json::json!({
-            "event": "pane.agent_status_changed",
-            "data": { "pane_id": "w2:p1", "agent_status": "blocked" },
-        });
-        assert_eq!(
-            herdr_status_event(&event),
-            Some(("w2:p1".to_string(), "blocked".to_string()))
-        );
-        apply_herdr_status_overrides(
-            &mut snapshot,
-            &HashMap::from([("w2:p1".to_string(), "blocked".to_string())]),
-        );
-        assert_eq!(
-            herdr_snapshot_status(&snapshot, "w2:p1").as_deref(),
-            Some("blocked")
-        );
-    }
-
-    #[test]
-    fn herdr_tab_pane_lookup_prefers_the_focused_pane_in_the_new_tab() {
-        let panes = serde_json::json!({
-            "panes": [
-                { "pane_id": "w1:p1", "tab_id": "w1:t1", "focused": true },
-                { "pane_id": "w1:p2", "tab_id": "w1:t2", "focused": false },
-                { "pane_id": "w1:p3", "tab_id": "w1:t2", "focused": true },
-            ],
-        });
-        assert_eq!(
-            find_herdr_tab_pane_id(&panes, "w1:t2").as_deref(),
-            Some("w1:p3")
-        );
-        assert_eq!(find_herdr_tab_pane_id(&panes, "w1:t9"), None);
-    }
-
-    #[test]
-    fn herdr_rename_targets_only_the_requested_workspace_or_tab() {
-        let parse = |body: serde_json::Value| -> HerdrRenameRequest {
-            serde_json::from_value(body).unwrap()
-        };
-
-        let (method, params) = herdr_rename_call(&parse(serde_json::json!({
-            "kind": "tab", "id": "w1:t2", "label": "  build logs ",
-        })))
-        .unwrap();
-        assert_eq!(method, "tab.rename");
-        assert_eq!(
-            params,
-            serde_json::json!({ "tab_id": "w1:t2", "label": "build logs" })
-        );
-
-        let (method, params) = herdr_rename_call(&parse(serde_json::json!({
-            "kind": "workspace", "id": "w1", "label": "api",
-        })))
-        .unwrap();
-        assert_eq!(method, "workspace.rename");
-        assert_eq!(
-            params,
-            serde_json::json!({ "workspace_id": "w1", "label": "api" })
-        );
-
-        for body in [
-            serde_json::json!({ "kind": "tab", "id": "w1:t2", "label": "  " }),
-            serde_json::json!({ "kind": "tab", "id": " ", "label": "name" }),
-        ] {
-            assert!(herdr_rename_call(&parse(body)).is_err());
-        }
-        assert!(
-            serde_json::from_value::<HerdrRenameRequest>(serde_json::json!({
-                "kind": "pane", "id": "w1:p1", "label": "name",
-            }))
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn herdr_move_targets_exactly_one_tab_or_workspace() {
-        let query =
-            |tab: Option<&str>, workspace: Option<&str>, index: Option<u64>| HerdrMoveQuery {
-                tab: tab.map(str::to_string),
-                workspace: workspace.map(str::to_string),
-                index,
-            };
-        assert_eq!(
-            herdr_move_call(&query(Some("w1:t2"), None, Some(0))).unwrap(),
-            (
-                "tab.move",
-                serde_json::json!({ "tab_id": "w1:t2", "insert_index": 0 })
-            )
-        );
-        assert_eq!(
-            herdr_move_call(&query(None, Some("w3"), Some(4))).unwrap(),
-            (
-                "workspace.move",
-                serde_json::json!({ "workspace_id": "w3", "insert_index": 4 })
-            )
-        );
-        assert!(herdr_move_call(&query(Some("w1:t2"), Some("w3"), Some(1))).is_err());
-        assert!(herdr_move_call(&query(Some(" "), None, Some(1))).is_err());
-        assert!(herdr_move_call(&query(Some("w1:t2"), None, None)).is_err());
-    }
-
-    #[test]
-    fn long_run_window_reads_claude_compact_window_from_environ() {
-        assert_eq!(compact_window("500000"), Some(500_000));
-        assert_eq!(compact_window("600k"), Some(600_000));
-        assert_eq!(compact_window("1.2M"), Some(1_200_000));
-        assert_eq!(compact_window("abc"), None);
-        assert_eq!(compact_window("0"), None);
-        assert_eq!(
-            long_run_window(b"HOME=/root\0CLAUDE_CODE_AUTO_COMPACT_WINDOW=600000\0TERM=xterm"),
-            Some(600_000)
-        );
-        assert_eq!(long_run_window(b"HOME=/root\0TERM=xterm"), None);
-    }
-
-    #[test]
-    fn claude_pane_pid_needs_exactly_one_claude_in_the_foreground() {
-        let info = |processes: serde_json::Value| serde_json::json!({ "process_info": { "foreground_processes": processes } });
-        assert_eq!(
-            claude_pane_pid(&info(serde_json::json!([
-                { "name": "claude", "argv": ["claude"], "pid": 42 },
-                { "name": "botmux", "argv": ["/bin/botmux", "mcp"], "pid": 43 },
-            ]))),
-            Some(42)
-        );
-        assert_eq!(
-            claude_pane_pid(&info(serde_json::json!([
-                { "name": "node", "argv": ["/usr/local/bin/claude"], "pid": 7 },
-            ]))),
-            Some(7)
-        );
-        assert_eq!(
-            claude_pane_pid(&info(serde_json::json!([
-                { "name": "claude", "pid": 1 },
-                { "name": "claude", "pid": 2 },
-            ]))),
-            None
-        );
-        assert_eq!(
-            claude_pane_pid(&info(serde_json::json!([{ "name": "zsh", "pid": 3 }]))),
-            None
-        );
-    }
-
-    #[test]
-    fn history_windows_cover_the_page_above_loaded_rows_exactly_once() {
-        // 100 rows, 10 per screen, 30 newest rows already loaded, pages of 25.
-        let windows = history_windows(100, 10, 30, 25);
-        assert_eq!(
-            windows,
-            vec![
-                HistoryWindow {
-                    offset: 30,
-                    skip: 0,
-                    take: 10
-                },
-                HistoryWindow {
-                    offset: 40,
-                    skip: 0,
-                    take: 10
-                },
-                HistoryWindow {
-                    offset: 50,
-                    skip: 5,
-                    take: 5
-                },
-            ]
-        );
-        // Near the top the last screen is pinned at the maximum offset.
-        assert_eq!(
-            history_windows(100, 10, 95, 25),
-            vec![HistoryWindow {
-                offset: 90,
-                skip: 0,
-                take: 5
-            }]
-        );
-        assert!(history_windows(100, 10, 100, 25).is_empty());
-    }
-
-    #[test]
     fn tmux_page_range_walks_history_from_the_bottom() {
         // 40 visible rows and 2000 rows of history.
         assert_eq!(tmux_page_range(2000, 40, 0), Some((-960, 39)));
@@ -7002,15 +6123,7 @@ mod tests {
         assert_eq!(second, "/repo/two");
     }
 
-    #[test]
-    fn herdr_scroll_target_clamps_to_scrollback_bounds() {
-        assert_eq!(herdr_scroll_target(0, 100, 3), 3);
-        assert_eq!(herdr_scroll_target(10, 100, -4), 6);
-        assert_eq!(herdr_scroll_target(2, 100, -5), 0);
-        assert_eq!(herdr_scroll_target(98, 100, 5), 100);
-        assert_eq!(herdr_scroll_target(0, 0, 1), 0);
-        assert_eq!(herdr_scroll_target(u64::MAX, u64::MAX, i64::MAX), u64::MAX);
-    }
+
 }
 
 #[cfg(test)]

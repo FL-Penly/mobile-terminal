@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import {
   CONTROL_PREFIX, OUTPUT_PREFIX, DEFLATE_OUTPUT_PREFIX, createOutputInflater, HEARTBEAT_TIMEOUT_MS, LIVENESS_CHECK_INTERVAL_MS,
-  ACK_DELAY_MS, encodeAckMessage, STABLE_CONNECTION_MS, encodeInitMessage, parseControlMessage, reconnectDelay, connectTimeout,
+  STABLE_CONNECTION_MS, encodeInitMessage, parseControlMessage, reconnectDelay, connectTimeout,
   encodePingMessage, RTT_PROBE_INTERVAL_MS, type ControlMessage,
 } from '../utils/terminal-protocol'
 import type { EncodedKey, TerminalKeystroke } from '../utils/terminal-keys'
@@ -71,7 +71,6 @@ export interface TerminalContextValue {
 
   disconnectReason: string | null
 
-  takeoverDetected: boolean
 }
 
 const TerminalContext = createContext<TerminalContextValue | null>(null)
@@ -142,11 +141,9 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const connectionCleanupRef = useRef<(() => void) | null>(null)
   const automaticReconnectBlockedRef = useRef(false)
   const herdrOwnershipSuspendedRef = useRef(!pageOwnsHerdrFocus())
-  const focusAbortRef = useRef<AbortController | null>(null)
   const lastConnectedTimeRef = useRef<number>(0)
   const [clientTty, setClientTty] = useState<string | null>(null)
   const [disconnectReason, setDisconnectReason] = useState<string | null>(null)
-  const [takeoverDetected, setTakeoverDetected] = useState(false)
   const clientTtyRef = useRef<string | null>(null)
   
   const dimensionsRef = useRef({ cols: 80, rows: 24 })
@@ -299,10 +296,6 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     ws.binaryType = 'arraybuffer'
     wsRef.current = ws
 
-    let flow = false
-    let receivedBytes = 0
-    let acknowledgedBytes = 0
-    let ackTimer: number | null = null
     let inflater: ReturnType<typeof createOutputInflater> | null = null
     let livenessTimer: number | null = null
     let probeTimer: number | null = null
@@ -317,10 +310,7 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (!isCurrent()) return
       flushBuffer()
       const nextGeneration = retireConnection(false)
-      const wasTakenOver = nextTarget.mux === 'herdr'
-        && (reason.toLowerCase().includes('taken over') || closedControl?.reason === 'taken_over')
-      automaticReconnectBlockedRef.current = wasTakenOver || closedControl?.retry === false
-      setTakeoverDetected(wasTakenOver)
+      automaticReconnectBlockedRef.current = closedControl?.retry === false
       setDisconnectReason(reason)
       setConnectionState('disconnected')
       if (nextTarget.mux === 'herdr' && nextTarget.paneId && isMissingHerdrPaneReason(reason)) {
@@ -353,7 +343,6 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }, adaptiveConnectTimeout(connectTimeout(reconnectAttemptRef.current)))
     connectionCleanupRef.current = () => {
       window.clearTimeout(connectTimer)
-      if (ackTimer !== null) window.clearTimeout(ackTimer)
       if (probeTimer !== null) window.clearInterval(probeTimer)
       if (stableTimer !== null) window.clearTimeout(stableTimer)
       if (livenessTimer !== null) window.clearInterval(livenessTimer)
@@ -366,7 +355,6 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       window.clearTimeout(connectTimer)
       setConnectionState('connected')
       setDisconnectReason(null)
-      setTakeoverDetected(false)
       lastConnectedTimeRef.current = Date.now()
       clientTtyRef.current = null
       setClientTty(null)
@@ -417,26 +405,9 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const data = new Uint8Array(event.data as ArrayBuffer)
       if (data.length === 0) return
       const command = data[0]
-      if (flow && (command === OUTPUT_PREFIX || command === DEFLATE_OUTPUT_PREFIX)) {
-        receivedBytes += data.byteLength
-        if (ackTimer === null) {
-          ackTimer = window.setTimeout(() => {
-            ackTimer = null
-            if (!isCurrent() || ws.readyState !== WebSocket.OPEN || receivedBytes === acknowledgedBytes) return
-            try {
-              ws.send(encodeAckMessage(receivedBytes))
-              acknowledgedBytes = receivedBytes
-            } catch (error) {
-              console.error('[Terminal] Acknowledgement failed:', error)
-              scheduleReconnect('Connection lost')
-            }
-          }, ACK_DELAY_MS)
-        }
-      }
       if (command === CONTROL_PREFIX) {
         const control = parseControlMessage(data.subarray(1))
         if (control?.type === 'hello') {
-          flow = nextTarget.mux === 'herdr' && control.features.includes('flow')
           if (control.features.includes('deflate') && inflater === null) {
             inflater = createOutputInflater(handleOutputChunk)
           }
@@ -471,11 +442,9 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           }
         } else if (control?.type === 'closed') {
           closedControl = control
-          const wasTakenOver = nextTarget.mux === 'herdr' && control.reason === 'taken_over'
-          if (wasTakenOver || !control.retry) {
+          if (!control.retry) {
             automaticReconnectBlockedRef.current = true
-            setTakeoverDetected(wasTakenOver)
-            setDisconnectReason(wasTakenOver ? 'terminal attach taken over' : control.reason)
+            setDisconnectReason(control.reason)
           }
         }
       } else if (command === OUTPUT_PREFIX) {
@@ -508,7 +477,6 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const replaceConnection = useCallback((nextTarget: TerminalTarget, reconnecting: boolean) => {
     const generation = retireConnection(!reconnecting)
     setDisconnectReason(null)
-    setTakeoverDetected(false)
     automaticReconnectBlockedRef.current = false
     reconnectAttemptRef.current = 0
     setReconnectAttempt(0)
@@ -533,7 +501,6 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setReconnectAttempt(0)
     if (!automaticReconnectBlockedRef.current) {
       setDisconnectReason(null)
-      setTakeoverDetected(false)
     }
   }, [retireConnection])
 
@@ -577,19 +544,6 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
       window.history.replaceState(window.history.state, '', url)
 
-      focusAbortRef.current?.abort()
-      if (nextTarget.mux === 'herdr' && nextTarget.paneId) {
-        const controller = new AbortController()
-        focusAbortRef.current = controller
-        void fetch(`/api/herdr/focus?pane=${encodeURIComponent(nextTarget.paneId)}`, { signal: controller.signal })
-          .then(response => {
-            if (!response.ok) console.warn('[Terminal] Herdr focus failed; terminal connection will continue')
-          })
-          .catch(error => {
-            if (error instanceof DOMException && error.name === 'AbortError') return
-            console.warn('[Terminal] Herdr focus failed; terminal connection will continue', error)
-          })
-      }
       replaceConnection(nextTarget, false)
     }, TARGET_SWITCH_DELAY)
   }, [replaceConnection])
@@ -671,7 +625,6 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (targetSwitchTimerRef.current) {
         window.clearTimeout(targetSwitchTimerRef.current)
       }
-      focusAbortRef.current?.abort()
       if (rafIdRef.current !== null) {
         cancelAnimationFrame(rafIdRef.current)
         rafIdRef.current = null
@@ -727,8 +680,7 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
 
     try {
-      // Herdr redraw frames do not replay DEC bracketed-paste mode, so xterm cannot
-      // safely infer it. Ask the server to paste into the exact pane without pressing Enter.
+      // Address the original terminal even if the phone switches tabs before submission finishes.
       const response = await fetch(
         `/api/herdr/paste?pane=${encodeURIComponent(currentTarget.paneId)}`,
         {
@@ -848,8 +800,7 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     paneId: target.paneId,
     switchTerminal,
     disconnectReason,
-    takeoverDetected,
-  }), [connectionState, sendInput, pasteInput, submitText, registerPasteHandler, registerKeyHandler, sendKeystroke, sendKey, subscribeOutput, sendControl, terminalRef, resize, reconnect, reconnectAttempt, clientTty, setClientTtyValue, target, switchTerminal, disconnectReason, takeoverDetected])
+  }), [connectionState, sendInput, pasteInput, submitText, registerPasteHandler, registerKeyHandler, sendKeystroke, sendKey, subscribeOutput, sendControl, terminalRef, resize, reconnect, reconnectAttempt, clientTty, setClientTtyValue, target, switchTerminal, disconnectReason])
 
   return (
     <TerminalContext.Provider value={contextValue}>

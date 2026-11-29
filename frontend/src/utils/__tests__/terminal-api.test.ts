@@ -14,8 +14,8 @@ describe('herdr fallback pane', () => {
       { pane_id: 'w1:p3', workspace_id: 'w1' },
       { pane_id: 'w1:p4', workspace_id: 'w1', focused: true },
     ]
-    expect(pickHerdrFallbackPane(panes, 'w1:p18')).toBe('w1:p4')
-    expect(pickHerdrFallbackPane(panes.slice(0, 2), 'w1:p18')).toBe('w1:p3')
+    expect(pickHerdrFallbackPane(panes, 'w1:p18', 'w1')).toBe('w1:p4')
+    expect(pickHerdrFallbackPane(panes.slice(0, 2), 'w1:p18', 'w1')).toBe('w1:p3')
     expect(pickHerdrFallbackPane(panes, 'w9:p1')).toBe('w2:p1')
     expect(pickHerdrFallbackPane([{ pane_id: 'w1:p18', workspace_id: 'w1' }], 'w1:p18')).toBeNull()
   })

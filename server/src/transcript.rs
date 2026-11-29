@@ -9,9 +9,8 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    time::SystemTime,
 };
 
 pub const DEFAULT_PAGE_BLOCKS: usize = 50;
@@ -21,10 +20,6 @@ const INITIAL_READ_CHUNK: usize = 128 * 1024;
 const MAX_READ_CHUNK: usize = 8 * 1024 * 1024;
 // Bounds one request when the tail is dominated by records that produce no blocks.
 const MAX_PAGE_SCAN_BYTES: u64 = 48 * 1024 * 1024;
-const MAX_FIRST_LINE_BYTES: u64 = 4 * 1024 * 1024;
-const CLAUDE_VERIFY_TAIL_BYTES: u64 = 512 * 1024;
-const CLAUDE_CANDIDATES: usize = 20;
-const CODEX_CANDIDATES: usize = 200;
 const CODEX_DAY_DIRS: usize = 400;
 const TOOL_SUMMARY_CHARS: usize = 200;
 
@@ -195,6 +190,77 @@ pub fn load(
     })
 }
 
+/// Use provider identity metadata from the actual foreground process. Never select
+/// another conversation based on its directory or last modification time.
+pub async fn foreground_session_id(record: &Value) -> Option<String> {
+    let foreground = &record["foreground"];
+    match record["status"]["app"].as_str()? {
+        "claude-code" => {
+            let pid = foreground["pid"].as_u64()?;
+            let root = std::env::var_os("CLAUDE_CONFIG_DIR")
+                .map(PathBuf::from)
+                .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".claude")))?;
+            let data = tokio::fs::read(root.join("sessions").join(format!("{pid}.json")))
+                .await
+                .ok()?;
+            let entry: Value = serde_json::from_slice(&data).ok()?;
+            if entry["pid"].as_u64() != Some(pid) {
+                return None;
+            }
+            entry["sessionId"]
+                .as_str()
+                .filter(|id| is_safe_session_id(id))
+                .map(str::to_owned)
+        }
+        "codex" => {
+            let args = foreground["argv"].as_array()?;
+            let resume = args.iter().position(|a| a == "resume")?;
+            let mut ids = args[resume + 1..]
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|id| {
+                    id.len() == 36
+                        && id.bytes().enumerate().all(|(i, c)| {
+                            if [8, 13, 18, 23].contains(&i) {
+                                c == b'-'
+                            } else {
+                                c.is_ascii_hexdigit()
+                            }
+                        })
+                });
+            let id = ids.next()?;
+            if ids.next().is_some() {
+                return None;
+            }
+            // /resume inside a live TUI can change its conversation without
+            // changing argv. Refuse stale launch IDs when the title moved on.
+            let home = std::env::var_os("CODEX_HOME")
+                .map(PathBuf::from)
+                .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".codex")))?;
+            let file = tokio::fs::File::open(home.join("session_index.jsonl"))
+                .await
+                .ok()?;
+            use tokio::io::AsyncBufReadExt;
+            let mut lines = tokio::io::BufReader::new(file).lines();
+            let mut name = None;
+            while let Some(line) = lines.next_line().await.ok()? {
+                if !line.contains(id) {
+                    continue;
+                }
+                if let Ok(entry) = serde_json::from_str::<Value>(&line) {
+                    if entry["id"] == id {
+                        name = entry["thread_name"].as_str().map(str::to_owned)
+                    }
+                }
+            }
+            let title = record["title"].as_str()?;
+            let name = name?;
+            (!name.is_empty() && title.contains(&name)).then(|| id.to_owned())
+        }
+        _ => None,
+    }
+}
+
 /// Reads `agent`, `agent_session` and the working directories from herdr's pane info.
 pub fn pane_agent_from_herdr(pane: &Value) -> PaneAgent {
     let session = pane.get("agent_session");
@@ -255,17 +321,7 @@ pub fn resolve_session_file(
         _ => {}
     }
 
-    let found = match kind {
-        AgentKind::Claude => find_claude_session_by_cwd(&roots.claude_projects, &pane.cwds),
-        AgentKind::Codex => find_codex_session_by_cwd(&roots.codex_sessions, &pane.cwds),
-    };
-    found.ok_or_else(|| {
-        let cwd = pane.cwds.first().map(String::as_str).unwrap_or("未知目录");
-        TranscriptError::NotFound(match kind {
-            AgentKind::Claude => format!("~/.claude/projects 下没有 {} 的会话", cwd),
-            AgentKind::Codex => format!("~/.codex/sessions 下没有 {} 的会话", cwd),
-        })
-    })
+    Err(TranscriptError::NotFound("没有可靠的会话 ID；可查看终端历史".into()))
 }
 
 fn is_safe_session_id(id: &str) -> bool {
@@ -292,51 +348,6 @@ fn find_claude_session_by_id(projects: &Path, id: &str, cwds: &[String]) -> Opti
         .find(|candidate| candidate.is_file())
 }
 
-fn find_claude_session_by_cwd(projects: &Path, cwds: &[String]) -> Option<PathBuf> {
-    for cwd in cwds {
-        let dir = projects.join(claude_project_dir_name(cwd));
-        let mut files = jsonl_files_by_mtime(&dir);
-        files.truncate(CLAUDE_CANDIDATES);
-        if let Some(path) = files
-            .into_iter()
-            .find(|path| claude_file_matches_cwd(path, cwd))
-        {
-            return Some(path);
-        }
-    }
-    None
-}
-
-fn claude_file_matches_cwd(path: &Path, cwd: &str) -> bool {
-    let Ok(mut file) = File::open(path) else {
-        return false;
-    };
-    let Ok(len) = file.metadata().map(|meta| meta.len()) else {
-        return false;
-    };
-    let start = len.saturating_sub(CLAUDE_VERIFY_TAIL_BYTES);
-    if file.seek(SeekFrom::Start(start)).is_err() {
-        return false;
-    }
-    let mut tail = Vec::new();
-    if file.read_to_end(&mut tail).is_err() {
-        return false;
-    }
-    let text = String::from_utf8_lossy(&tail);
-    // The first line may be cut by the seek; it simply fails to parse.
-    let found = text
-        .lines()
-        .rev()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find_map(|record| {
-            record
-                .get("cwd")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        });
-    found.is_some_and(|recorded| same_dir(&recorded, cwd))
-}
-
 fn find_codex_session_by_id(sessions: &Path, id: &str) -> Option<PathBuf> {
     let suffix = format!("{}.jsonl", id);
     codex_day_dirs(sessions).into_iter().find_map(|dir| {
@@ -348,22 +359,6 @@ fn find_codex_session_by_id(sessions: &Path, id: &str) -> Option<PathBuf> {
     })
 }
 
-fn find_codex_session_by_cwd(sessions: &Path, cwds: &[String]) -> Option<PathBuf> {
-    let mut files = Vec::new();
-    for dir in codex_day_dirs(sessions) {
-        files.extend(jsonl_files_by_mtime(&dir));
-        if files.len() >= CODEX_CANDIDATES {
-            break;
-        }
-    }
-    files.sort_by_key(|path| std::cmp::Reverse(modified(path)));
-    files.into_iter().take(CODEX_CANDIDATES).find(|path| {
-        codex_session_cwd(path)
-            .is_some_and(|recorded| cwds.iter().any(|cwd| same_dir(&recorded, cwd)))
-    })
-}
-
-/// `sessions/YYYY/MM/DD`, newest first.
 fn codex_day_dirs(sessions: &Path) -> Vec<PathBuf> {
     let mut days = Vec::new();
     for year in sorted_subdirs_desc(sessions) {
@@ -391,54 +386,6 @@ fn sorted_subdirs_desc(dir: &Path) -> Vec<PathBuf> {
     dirs.reverse();
     dirs
 }
-
-fn codex_session_cwd(path: &Path) -> Option<String> {
-    let file = File::open(path).ok()?;
-    let mut line = Vec::new();
-    BufReader::new(file)
-        .take(MAX_FIRST_LINE_BYTES)
-        .read_until(b'\n', &mut line)
-        .ok()?;
-    let record: Value = serde_json::from_slice(&line).ok()?;
-    if record.get("type").and_then(Value::as_str) != Some("session_meta") {
-        return None;
-    }
-    record
-        .pointer("/payload/cwd")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-}
-
-fn jsonl_files_by_mtime(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<(Option<SystemTime>, PathBuf)> = fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl") && path.is_file())
-        .map(|path| (modified(&path), path))
-        .collect();
-    files.sort_by(|a, b| b.0.cmp(&a.0));
-    files.into_iter().map(|(_, path)| path).collect()
-}
-
-fn modified(path: &Path) -> Option<SystemTime> {
-    fs::metadata(path).and_then(|meta| meta.modified()).ok()
-}
-
-fn same_dir(a: &str, b: &str) -> bool {
-    let trim = |path: &str| path.trim_end_matches('/').to_string();
-    if trim(a) == trim(b) {
-        return true;
-    }
-    // macOS reports /tmp as /private/tmp depending on who asks.
-    match (fs::canonicalize(a), fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
-}
-
-// ─── Reading pages ─────────────────────────────────────────────────────────
 
 pub fn read_page(
     kind: AgentKind,

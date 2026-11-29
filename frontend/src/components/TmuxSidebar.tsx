@@ -389,8 +389,7 @@ export const TmuxSidebar: React.FC<TmuxSidebarProps> = ({ mobile, onClose, onCol
     try {
       if (mux === 'herdr') {
         if (!paneId) throw new Error('No herdr pane')
-        const response = await fetch(`/api/herdr/release?pane=${encodeURIComponent(paneId)}`, { signal: requestSignal(3000) })
-        if (!response.ok) throw new Error(await response.text())
+        switchTerminal('tmux')
         if (mobile) onClose()
         return
       }

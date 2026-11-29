@@ -3,10 +3,9 @@ import { Inflate } from 'fflate'
 export const OUTPUT_PREFIX = 0x30
 export const CONTROL_PREFIX = 0x34
 export const DEFLATE_OUTPUT_PREFIX = 0x35
-export const FEATURES = ['heartbeat', 'deflate', 'flow', 'rtt'] as const
+export const FEATURES = ['heartbeat', 'deflate', 'rtt'] as const
 export const HEARTBEAT_TIMEOUT_MS = 15000
 export const LIVENESS_CHECK_INTERVAL_MS = 1000
-export const ACK_DELAY_MS = 30
 export const STABLE_CONNECTION_MS = 10000
 export const CONNECT_TIMEOUTS_MS = [10000, 15000, 20000]
 export const RECONNECT_DELAYS = [500, 1000, 2000, 3000, 5000]
@@ -44,9 +43,6 @@ export const parseControlMessage = (payload: Uint8Array): ControlMessage | null 
   return null
 }
 
-export const encodeAckMessage = (bytes: number): Uint8Array => (
-  encoder.encode(`4${JSON.stringify({ type: 'ack', bytes })}`)
-)
 
 export const encodePingMessage = (id: number): Uint8Array => (
   encoder.encode(`4${JSON.stringify({ type: 'ping', id })}`)

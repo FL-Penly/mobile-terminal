@@ -15,9 +15,9 @@ import {
 } from '../utils/herdr-sessions'
 import { createPollThrottle, requestSignal } from '../utils/network-quality'
 
+const LONG_RUN_POLL_INTERVAL = 15000
 const FOLDED_KEY = 'herdr_sidebar_folded'
 const TERMINALS_OPEN_KEY = 'herdr_sidebar_terminals_open'
-const LONG_RUN_POLL_INTERVAL = 15000
 const LONG_PRESS_DURATION = 500
 const LONG_PRESS_SLOP = 10
 const NOTICE_DURATION = 2500
@@ -141,13 +141,12 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
 }) => {
   const [folded, setFolded] = useState<Set<string>>(readFolded)
   const [terminalsOpen, setTerminalsOpen] = useState(() => localStorage.getItem(TERMINALS_OPEN_KEY) === '1')
-  const [longRuns, setLongRuns] = useState<Record<string, number>>({})
   const [menu, setMenu] = useState<{ target: MenuTarget; x: number; y: number } | null>(null)
   const [closing, setClosing] = useState<{ kind: 'pane' | 'workspace'; id: string; title: string; paneCount?: number } | null>(null)
   const [creating, setCreating] = useState<string | null>(null)
-  const [openingChat, setOpeningChat] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [longRuns, setLongRuns] = useState<Record<string, number>>({})
   const [drag, setDrag] = useState<{ kind: 'workspace' | 'tab'; id: string; workspaceId: string } | null>(null)
   const [drop, setDrop] = useState<{ id: string; after: boolean } | null>(null)
   const noticeTimer = useRef<number | null>(null)
@@ -243,19 +242,6 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
     }
   }
 
-  // herdr-lens owns the chat view and its per-reply forks; quitting it hands focus back to the agent pane.
-  const openChat = async (pane: HerdrTreePane) => {
-    if (openingChat) return
-    setOpeningChat(pane.paneId)
-    flash('正在打开会话视图…')
-    try {
-      const data = await request(`/api/herdr/chat?pane=${encodeURIComponent(pane.paneId)}`, '打开会话视图失败')
-      if (typeof data?.paneId === 'string') onOpen(data.paneId)
-    } finally {
-      setOpeningChat(null)
-    }
-  }
-
   // Moves go to Herdr itself, so the sidebar and the Herdr TUI always share one order.
   const move = (kind: 'workspace' | 'tab', id: string, targetId: string, after: boolean) => {
     const ids = kind === 'workspace'
@@ -288,7 +274,7 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
       ]
     }
     const { pane, tab, head, workspace } = target
-    const dispatchTarget = pane.agentName ?? pane.paneId
+    const dispatchTarget = pane.paneId
     const tabs = workspace.tabs.filter(candidate => candidate.tabId)
     const index = tabs.findIndex(candidate => candidate.tabId === tab.tabId)
     const above = head && tab.tabId ? tabs[index - 1]?.tabId : undefined
@@ -297,9 +283,6 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
     return [
       { id: 'copy-id', label: '复制窗格 ID', hint: pane.paneId, run: () => { void copy(pane.paneId, '已复制窗格 ID') } },
       ...(pane.agentName ? [{ id: 'copy-name', label: '复制名字', hint: pane.agentName, run: () => { void copy(pane.agentName ?? '', '已复制名字') } }] : []),
-      ...(pane.agent && payload?.lens?.chat ? [
-        { id: 'chat-view', label: openingChat === pane.paneId ? '正在打开会话视图…' : '会话视图（从任意回复分叉）', run: () => { void openChat(pane) } },
-      ] : []),
       ...(pane.agent ? [
         { id: 'copy-dispatch', label: '复制派活命令', run: () => { void copy(herdrDispatchCommand(dispatchTarget), '已复制派活命令') } },
         { id: 'copy-instructions', label: '复制派活说明（贴给其他 agent）', run: () => { void copy(herdrDispatchInstructions(pane), '已复制派活说明，贴给另一个会话就行') } },
