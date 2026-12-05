@@ -258,6 +258,16 @@ describe('TmuxSidebar', () => {
     expect(fetchMock.mock.calls.filter(([input]) => String(input).startsWith('/api/herdr/focus')).length).toBe(0)
   })
 
+  it.each([['向右分屏', 'right'], ['向下分屏', 'down']])('splits the pane whose menu was opened: %s', async (label, direction) => {
+    const user = userEvent.setup()
+    const fetchMock = mockHerdr(() => herdrFleet, { '/api/herdr/split': () => json({ paneId: 't42' }) })
+    await openHerdr(user)
+    await user.click(await screen.findByLabelText('Actions for t19'))
+    await user.click(screen.getByRole('menuitem', { name: label }))
+    expect(fetchMock).toHaveBeenCalledWith(`/api/herdr/split?pane=t19&direction=${direction}`, expect.objectContaining({ method: 'POST' }))
+    expect(switchTerminal).toHaveBeenCalledWith('herdr', 't42')
+  })
+
   it('creates an unnamed Herdr tab straight from + and attaches to its pane', async () => {
     const user = userEvent.setup()
     const fetchMock = mockHerdr(() => herdrFleet, { '/api/herdr/create': () => json({ success: true, tabId: 'w3:t3', paneId: 'w3:p9' }) })

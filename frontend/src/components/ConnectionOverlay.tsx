@@ -1,87 +1,52 @@
-import React, { useEffect, useCallback } from 'react'
+import React, { useEffect } from 'react'
 import { useTerminal } from '../contexts/TerminalContext'
+import { isMissingHerdrPaneReason } from '../utils/terminal-api'
 
-export const ConnectionOverlay: React.FC = () => {
-  const { connectionState, reconnect, reconnectAttempt, disconnectReason } = useTerminal()
-
-  const handleKeyDown = useCallback((e: KeyboardEvent) => {
-    if (e.key === 'Enter' && connectionState === 'disconnected') {
-      reconnect()
-    }
-  }, [connectionState, reconnect])
+export const ConnectionOverlay: React.FC<{ onOpenSessions: () => void }> = ({ onOpenSessions }) => {
+  const { mux, connectionState, reconnect, reconnectAttempt, disconnectReason } = useTerminal()
+  const disconnected = connectionState === 'disconnected'
+  const gone = mux === 'herdr' && isMissingHerdrPaneReason(disconnectReason ?? '')
 
   useEffect(() => {
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [handleKeyDown])
+    if (!disconnected || gone) return
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Enter' && !event.defaultPrevented && !event.isComposing
+        && (event.target === document.body || (event.target instanceof Element && event.target.closest('.xterm')))) {
+        reconnect()
+      }
+    }
+    window.addEventListener('keydown', handleKey)
+    return () => window.removeEventListener('keydown', handleKey)
+  }, [disconnected, gone, reconnect])
 
   if (connectionState === 'connected') return null
 
-  const isReconnecting = connectionState === 'reconnecting'
-  const isConnecting = connectionState === 'connecting'
-  const isDisconnected = connectionState === 'disconnected'
-
   return (
-    <div className="fixed inset-0 z-40 bg-black/70 flex items-center justify-center pointer-events-auto">
-      <div className="bg-bg-secondary rounded-xl p-6 max-w-xs w-full mx-4 text-center shadow-xl border border-border-subtle">
-        {(isConnecting || isReconnecting) && (
+    <div className="absolute inset-0 z-40 flex items-center justify-center overflow-auto bg-black/70">
+      <div className="mx-4 w-full max-w-xs rounded-xl border border-border-subtle bg-bg-secondary p-6 text-center shadow-xl">
+        {disconnected ? (
           <>
-            <div className="w-8 h-8 border-2 border-accent-purple border-t-transparent rounded-full animate-spin mx-auto mb-4" />
-            <h3 className="text-lg font-semibold mb-2">
-              {isReconnecting ? 'Reconnecting...' : 'Connecting...'}
-            </h3>
-            {isReconnecting && (
-              <>
-                <p className="text-sm text-text-secondary">
-                  Attempt {reconnectAttempt}
-                </p>
-                {disconnectReason && <p className="mt-2 text-xs text-accent-orange">{disconnectReason}</p>}
-              </>
+            <h3 className="mb-2 text-lg font-semibold">{gone ? '终端已结束或不存在' : 'Disconnected'}</h3>
+            <p className="mb-4 text-sm text-text-secondary">
+              {gone ? '从工作区选择其他终端继续。' : disconnectReason ?? 'Connection lost'}
+            </p>
+            {!gone && (
+              <button onClick={reconnect} className="w-full rounded-lg bg-accent-purple py-2.5 font-medium text-white active:opacity-80">
+                {reconnectAttempt > 0 ? 'Reconnect Now' : 'Reconnect'}
+              </button>
             )}
           </>
-        )}
-
-        {isDisconnected && reconnectAttempt > 0 && (
+        ) : (
           <>
-            <div className="w-12 h-12 rounded-full bg-accent-yellow/20 flex items-center justify-center mx-auto mb-4">
-              <span className="text-2xl">⚡</span>
-            </div>
-            <h3 className="text-lg font-semibold mb-2">Disconnected</h3>
-            <p className="text-sm text-text-secondary mb-4">
-              {disconnectReason ?? 'Reconnecting automatically...'}
-            </p>
-            <button
-              onClick={reconnect}
-              className="w-full py-2.5 bg-accent-purple text-white rounded-lg font-medium active:opacity-80"
-            >
-              Reconnect Now
-            </button>
-            <p className="text-xs text-text-muted mt-3">
-              or press Enter
-            </p>
+            <div className="mx-auto mb-4 h-8 w-8 animate-spin rounded-full border-2 border-accent-purple border-t-transparent" />
+            <h3 className="mb-2 text-lg font-semibold">{connectionState === 'reconnecting' ? 'Reconnecting...' : 'Connecting...'}</h3>
+            {connectionState === 'reconnecting' && <p className="text-sm text-text-secondary">Attempt {reconnectAttempt}</p>}
+            {disconnectReason && <p className="mt-2 text-xs text-accent-orange">{disconnectReason}</p>}
           </>
         )}
-
-        {isDisconnected && reconnectAttempt === 0 && (
-          <>
-            <div className="w-12 h-12 rounded-full bg-accent-yellow/20 flex items-center justify-center mx-auto mb-4">
-              <span className="text-2xl">⚡</span>
-            </div>
-            <h3 className="text-lg font-semibold mb-2">Disconnected</h3>
-            <p className="text-sm text-text-secondary mb-4">
-              {disconnectReason ?? 'Connection lost'}
-            </p>
-            <button
-              onClick={reconnect}
-              className="w-full py-2.5 bg-accent-purple text-white rounded-lg font-medium active:opacity-80"
-            >
-              Reconnect
-            </button>
-            <p className="text-xs text-text-muted mt-3">
-              or press Enter
-            </p>
-          </>
-        )}
+        <button onClick={onOpenSessions} className={`mt-2 w-full rounded-lg py-2.5 font-medium ${gone ? 'bg-accent-purple text-white' : 'bg-bg-tertiary text-text-primary'}`}>
+          选择其他终端
+        </button>
       </div>
     </div>
   )

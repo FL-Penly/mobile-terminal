@@ -310,13 +310,13 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (!isCurrent()) return
       flushBuffer()
       const nextGeneration = retireConnection(false)
-      automaticReconnectBlockedRef.current = closedControl?.retry === false
+      const missingPaneId = nextTarget.mux === 'herdr' && isMissingHerdrPaneReason(reason) ? nextTarget.paneId : null
+      automaticReconnectBlockedRef.current = Boolean(missingPaneId) || closedControl?.retry === false
       setDisconnectReason(reason)
       setConnectionState('disconnected')
-      if (nextTarget.mux === 'herdr' && nextTarget.paneId && isMissingHerdrPaneReason(reason)) {
-        const missingPaneId = nextTarget.paneId
+      if (missingPaneId) {
         void findHerdrFallbackPane(missingPaneId).then(fallbackPaneId => {
-          if (!fallbackPaneId || pendingTargetRef.current || !sameTerminalTarget(targetRef.current, nextTarget)) return
+          if (!fallbackPaneId || nextGeneration !== connectionGenerationRef.current || pendingTargetRef.current) return
           console.warn(`[Terminal] Herdr pane ${missingPaneId} is gone; switching to ${fallbackPaneId}`)
           switchTerminalRef.current('herdr', fallbackPaneId)
         })
@@ -462,7 +462,10 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
 
     ws.onclose = (event) => {
-      scheduleReconnect(event.reason || (nextTarget.mux === 'herdr' ? 'Herdr terminal connection closed' : 'Connection lost'))
+      const reason = event.code === 4404 && nextTarget.mux === 'herdr'
+        ? 'Herdr terminal is no longer available'
+        : closedControl?.reason || event.reason || (nextTarget.mux === 'herdr' ? 'Herdr terminal connection closed' : 'Connection lost')
+      scheduleReconnect(reason)
     }
 
     ws.onerror = (error) => {

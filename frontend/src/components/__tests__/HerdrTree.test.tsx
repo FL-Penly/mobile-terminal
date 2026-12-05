@@ -10,7 +10,7 @@ const payload: HerdrListPayload = {
 }
 const props = {
   payload, loaded: true, query: '', selectedPaneId: 'p1', switchingPaneId: null,
-  onSelect: vi.fn(), onOpen: vi.fn(), onRename: vi.fn(), onChanged: vi.fn(),
+  onSelect: vi.fn(), onOpen: vi.fn(), onSplit: vi.fn(), splitting: false, onRename: vi.fn(), onChanged: vi.fn(),
 }
 
 describe('Herdr workspace folding', () => {

@@ -65,6 +65,10 @@ pub fn hello_frame(features: &Features) -> Option<Bytes> {
     (!accepted.is_empty()).then(|| control_frame(json!({"type": "hello", "features": accepted})))
 }
 
+pub fn terminal_gone_frame(reason: &str) -> Bytes {
+    control_frame(json!({"type":"closed","reason":reason,"retry":false}))
+}
+
 pub fn heartbeat_frame() -> Bytes {
     control_frame(json!({"type": "heartbeat"}))
 }

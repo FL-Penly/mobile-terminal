@@ -65,6 +65,9 @@ export const TmuxSidebar: React.FC<TmuxSidebarProps> = ({ mobile, onClose, onCol
   const [switchingSession, setSwitchingSession] = useState<string | null>(null)
   const [isNewSessionOpen, setIsNewSessionOpen] = useState(false)
   const [quickShellLoading, setQuickShellLoading] = useState(false)
+  const [splitPending, setSplitPending] = useState(false)
+  const splitInFlight = useRef(false)
+  const [splitError, setSplitError] = useState<string | null>(null)
   const [killTarget, setKillTarget] = useState<string | null>(null)
   const [renameTarget, setRenameTarget] = useState<HerdrRenameTarget | null>(null)
   const [draggedGroup, setDraggedGroup] = useState<string | null>(null)
@@ -405,22 +408,36 @@ export const TmuxSidebar: React.FC<TmuxSidebarProps> = ({ mobile, onClose, onCol
     window.setTimeout(refresh, 500)
   }
 
+  const splitPane = async (sourcePane: string, direction: 'right' | 'down') => {
+    if (splitInFlight.current) return
+    splitInFlight.current = true
+    setSplitPending(true)
+    setSplitError(null)
+    try {
+      const query = new URLSearchParams({ pane: sourcePane, direction })
+      const response = await fetch(`/api/herdr/split?${query}`, { method: 'POST', signal: requestSignal(10000) })
+      const result = await response.json() as { paneId?: string; message?: string }
+      if (!response.ok || !result.paneId) throw new Error(result.message ?? '没有返回新窗格')
+      refreshSource()
+      switchTerminal('herdr', result.paneId)
+      if (mobile) onClose()
+    } catch (error) {
+      console.error('[TmuxSidebar] Split failed:', error)
+      setSplitError(`分屏失败：${error instanceof Error ? error.message : String(error)}`)
+      refreshSource()
+    } finally {
+      splitInFlight.current = false
+      setSplitPending(false)
+    }
+  }
+
   const quickShell = async () => {
-    if (!browsingConnectedMux || (mux === 'herdr' ? !paneId : !clientTty)) return
+    if (!browsingConnectedMux || !clientTty) return
     setQuickShellLoading(true)
     try {
-      const url = mux === 'herdr'
-        ? `/api/herdr/quick-shell?pane=${encodeURIComponent(paneId ?? '')}${path ? `&cwd=${encodeURIComponent(path)}` : ''}`
-        : `/api/tmux/quick-shell?client_tty=${encodeURIComponent(clientTty ?? '')}`
-      const response = await fetch(url, { signal: requestSignal(3000) })
+      const response = await fetch(`/api/tmux/quick-shell?client_tty=${encodeURIComponent(clientTty)}`, { signal: requestSignal(3000) })
       if (!response.ok) throw new Error(await response.text())
       if (mobile) onClose()
-      if (mux === 'herdr') {
-        const data = await response.json() as { paneId?: string }
-        if (!data.paneId) throw new Error('Herdr did not return the new pane id')
-        switchTerminal('herdr', data.paneId)
-        return
-      }
       window.setTimeout(refresh, 300)
     } catch (error) {
       console.error('[TmuxSidebar] Quick Shell failed:', error)
@@ -585,6 +602,8 @@ export const TmuxSidebar: React.FC<TmuxSidebarProps> = ({ mobile, onClose, onCol
                 if (mobile) onClose()
                 switchTerminal('herdr', paneId)
               }}
+              onSplit={(source, direction) => { void splitPane(source, direction) }}
+              splitting={splitPending}
               onRename={setRenameTarget}
               onChanged={refreshSource}
             />
@@ -665,13 +684,21 @@ export const TmuxSidebar: React.FC<TmuxSidebarProps> = ({ mobile, onClose, onCol
         </>}
       </div>
       <div className="grid grid-cols-2 gap-2 border-t border-border-subtle p-3 text-xs">
+        {browserMux === 'herdr' && splitError && <p role="alert" className="col-span-2 text-accent-red">{splitError}</p>}
         <button
           onClick={() => setIsNewSessionOpen(true)}
           disabled={browserMux === 'tmux' && mux !== 'tmux'}
-          className="rounded-lg bg-accent-purple px-2 py-2 text-white disabled:opacity-50"
+          className={`rounded-lg bg-accent-purple px-2 py-2 text-white disabled:opacity-50 ${browserMux === 'herdr' ? 'col-span-2' : ''}`}
           title={browserMux === 'tmux' && mux !== 'tmux' ? 'Choose a tmux session first' : undefined}
         >{browserMux === 'herdr' ? '+ New Workspace' : '+ New Session'}</button>
-        <button onClick={() => { void quickShell() }} disabled={!browsingConnectedMux || (mux === 'herdr' ? !paneId : !clientTty) || quickShellLoading} className="rounded-lg bg-bg-tertiary px-2 py-2 disabled:opacity-50">{quickShellLoading ? 'Opening…' : 'Quick Shell'}</button>
+        {browserMux === 'herdr' ? (['right', 'down'] as const).map(direction => (
+          <button
+            key={direction}
+            onClick={() => { if (paneId) void splitPane(paneId, direction) }}
+            disabled={splitPending || !browsingConnectedMux || !sourceHerdrPayload?.panes?.some(pane => pane.pane_id === paneId)}
+            className="rounded-lg bg-bg-tertiary px-2 py-2 disabled:opacity-50"
+          >{direction === 'right' ? '向右分屏' : '向下分屏'}</button>
+        )) : <button onClick={() => { void quickShell() }} disabled={!browsingConnectedMux || !clientTty || quickShellLoading} className="rounded-lg bg-bg-tertiary px-2 py-2 disabled:opacity-50">{quickShellLoading ? 'Opening…' : 'Quick Shell'}</button>}
         <button onClick={() => { void detach() }} disabled={!browsingConnectedMux} className="col-span-2 rounded-lg bg-bg-tertiary px-2 py-2 text-text-secondary disabled:opacity-50">Detach to Shell</button>
       </div>
       <NewSessionModal

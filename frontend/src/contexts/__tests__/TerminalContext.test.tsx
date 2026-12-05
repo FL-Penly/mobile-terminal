@@ -26,7 +26,7 @@ class MockWebSocket {
   binaryType = ''
   onopen: (() => void) | null = null
   onmessage: ((event: { data: ArrayBuffer }) => void) | null = null
-  onclose: ((event: { reason: string }) => void) | null = null
+  onclose: ((event: { reason: string; code?: number }) => void) | null = null
   onerror: ((error: unknown) => void) | null = null
   send = vi.fn<(data: ArrayBufferView) => void>()
   close = vi.fn(() => { this.readyState = MockWebSocket.CLOSED })
@@ -653,6 +653,25 @@ describe('TerminalContext', () => {
     await vi.waitFor(() => expect(getContext().paneId).toBe('w1:p3'))
     expect(MockWebSocket.instances[MockWebSocket.instances.length - 1].url).toMatch(/\/ws\?mux=herdr&pane=w1%3Ap3$/)
     expect(window.location.search).toBe('?mux=herdr&pane=w1%3Ap3')
+  })
+
+  it('stops retrying a finished pane with no fallback, and can connect to a new selection', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('WebSocket', MockWebSocket)
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"panes":[]}'))
+    window.history.replaceState({}, '', '/?mux=herdr&pane=t3c')
+    render(<TerminalProvider><ContextCapture /></TerminalProvider>)
+    await act(async () => MockWebSocket.instances[0].onclose?.({ reason: '', code: 4404 }))
+    act(() => {
+      window.dispatchEvent(new Event('online'))
+      document.dispatchEvent(new Event('visibilitychange'))
+      vi.advanceTimersByTime(60000)
+    })
+    expect(MockWebSocket.instances).toHaveLength(1)
+    expect(getContext().disconnectReason).toBe('Herdr terminal is no longer available')
+    act(() => { getContext().switchTerminal('herdr', 't4'); vi.advanceTimersByTime(100) })
+    expect(MockWebSocket.instances[1].url).toMatch(/pane=t4$/)
   })
 
   it('honors retry false even for a close reason other than takeover', () => {

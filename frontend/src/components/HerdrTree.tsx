@@ -59,6 +59,8 @@ interface HerdrTreeProps {
   switchingPaneId: string | null
   onSelect: (paneId: string) => void
   onOpen: (paneId: string) => void
+  onSplit: (paneId: string, direction: 'right' | 'down') => void
+  splitting: boolean
   onRename: (target: HerdrRenameTarget) => void
   onChanged: () => void
 }
@@ -72,6 +74,7 @@ interface MenuItem {
   label: string
   hint?: string
   danger?: boolean
+  disabled?: boolean
   divider?: boolean
   run: () => void
 }
@@ -128,8 +131,9 @@ const RowMenu: React.FC<{ x: number; y: number; title: string; items: MenuItem[]
             <button
               type="button"
               role="menuitem"
+              disabled={item.disabled}
               onClick={() => { onClose(); item.run() }}
-              className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-bg-tertiary ${item.danger ? 'text-accent-red' : 'text-text-primary'}`}
+              className={`flex w-full items-center gap-3 rounded-lg disabled:opacity-50 px-3 py-2 text-left text-sm hover:bg-bg-tertiary ${item.danger ? 'text-accent-red' : 'text-text-primary'}`}
             >
               <span className="min-w-0 flex-1">{item.label}</span>
               {item.hint && <span className="max-w-[45%] shrink-0 truncate font-mono text-xs text-text-muted">{item.hint}</span>}
@@ -149,6 +153,8 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
   switchingPaneId,
   onSelect,
   onOpen,
+  onSplit,
+  splitting,
   onRename,
   onChanged,
 }) => {
@@ -295,7 +301,9 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
     const below = head && tab.tabId ? tabs[index + 1]?.tabId : undefined
     const tabId = tab.tabId
     return [
-      { id: 'copy-id', label: '复制终端 ID', hint: pane.paneId, run: () => { void copy(pane.paneId, '已复制终端 ID') } },
+      { id: 'split-right', label: '向右分屏', disabled: splitting, run: () => onSplit(pane.paneId, 'right') },
+      { id: 'split-down', label: '向下分屏', disabled: splitting, run: () => onSplit(pane.paneId, 'down') },
+      { id: 'copy-id', label: '复制终端 ID', divider: true, hint: pane.paneId, run: () => { void copy(pane.paneId, '已复制终端 ID') } },
       ...(pane.agentName ? [{ id: 'copy-name', label: '复制名字', hint: pane.agentName, run: () => { void copy(pane.agentName ?? '', '已复制名字') } }] : []),
       ...(pane.agent ? [
         { id: 'copy-instructions', label: '复制派活说明（贴给其他 agent）', run: () => { void copy(herdrDispatchInstructions(pane), '已复制派活说明，贴给另一个会话就行') } },

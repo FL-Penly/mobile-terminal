@@ -89,6 +89,27 @@ fn control(message: Message) -> Value {
 
 #[tokio::test]
 #[serial]
+async fn finished_and_unknown_panes_send_a_permanent_close() {
+    for kind in ["finished", "not_found"] {
+        let server = Server::start(&[("TEST_ATTACH_ERROR", kind)]).await;
+        let features = if kind == "finished" { Some(&["heartbeat"][..]) } else { None };
+        let mut client = server.connect(features).await;
+        if features.is_some() {
+            assert_eq!(control(receive(&mut client).await)["type"], "hello");
+            assert_eq!(control(receive(&mut client).await), json!({
+                "type": "closed", "reason": "Herdr terminal is no longer available", "retry": false
+            }));
+        }
+        let Message::Close(Some(frame)) = receive(&mut client).await else {
+            panic!("expected a close without a terminal output frame");
+        };
+        assert_eq!(u16::from(frame.code), 4404);
+        assert_eq!(frame.reason, "Herdr terminal is no longer available");
+    }
+}
+
+#[tokio::test]
+#[serial]
 async fn upgrade_works_with_accept_encoding_gzip() {
     let server = Server::start(&[]).await;
     let mut request = server.url.clone().into_client_request().unwrap();

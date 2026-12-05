@@ -247,7 +247,8 @@ fn build_router_with_cache(state: AppState, static_cache: static_cache::StaticCa
         .route("/api/herdr/close", get(api_herdr_close))
         .route("/api/herdr/rename", post(api_herdr_rename))
         .route("/api/herdr/move", get(api_herdr_move))
-        .route("/api/herdr/quick-shell", get(api_herdr_quick_shell))
+        .route("/api/herdr/quick-shell", get(api_herdr_split))
+        .route("/api/herdr/split", post(api_herdr_split))
         .route("/api/herdr/capture-pane", get(api_herdr_capture_pane))
         .route("/api/herdr/page-up", get(api_herdr_page_up))
         .route("/api/herdr/paste", post(api_herdr_paste))
@@ -558,16 +559,40 @@ async fn handle_herdr_terminal(socket: WebSocket, state: AppState, pane_id: Stri
         Ok(controller) => controller,
         Err(error) => {
             tracing::error!("{}", error);
-            let mut frame = BytesMut::with_capacity(error.len() + 32);
-            frame.put_u8(0x30);
-            frame.extend_from_slice(format!("\r\n[Herdr] {}\r\n", error).as_bytes());
-            let _ = ws_sender.send(Message::Binary(frame.freeze())).await;
+            let rpc_error = serde_json::from_str::<serde_json::Value>(&error).ok();
+            let gone = matches!(
+                rpc_error.as_ref().and_then(|e| e["data"]["kind"].as_str()),
+                Some("finished" | "not_found")
+            );
+            // A WebSocket close frame has only 123 bytes for its UTF-8 reason.
+            let (code, reason) = if gone {
+                (4404, "Herdr terminal is no longer available")
+            } else {
+                let mut frame = BytesMut::with_capacity(error.len() + 32);
+                frame.put_u8(0x30);
+                frame.extend_from_slice(format!("\r\n[Herdr] {}\r\n", error).as_bytes());
+                let _ = ws_sender.send(Message::Binary(frame.freeze())).await;
+                (close_code::ERROR, "Herdr terminal attach failed")
+            };
+            if gone && features != Default::default() {
+                let _ = ws_sender
+                    .send(Message::Binary(ws_link::terminal_gone_frame(reason)))
+                    .await;
+            }
             let _ = ws_sender
                 .send(Message::Close(Some(CloseFrame {
-                    code: close_code::ERROR,
-                    reason: error.chars().take(120).collect::<String>().into(),
+                    code,
+                    reason: reason.into(),
                 })))
                 .await;
+            let _ = tokio::time::timeout(CLOSE_DRAIN_TIMEOUT, async {
+                while let Some(Ok(message)) = ws_receiver.next().await {
+                    if matches!(message, Message::Close(_)) {
+                        break;
+                    }
+                }
+            })
+            .await;
             return;
         }
     };
@@ -2822,8 +2847,8 @@ struct HerdrCloseQuery {
 }
 
 #[derive(Deserialize)]
-struct HerdrQuickShellQuery {
-    direction:Option<String>,
+struct HerdrSplitQuery {
+    direction: Option<String>,
     pane: Option<String>,
     cwd: Option<String>,
 }
@@ -3086,9 +3111,9 @@ async fn api_herdr_long_run(
     }
     Json(serde_json::json!({"panes":panes})).into_response()
 }
-async fn api_herdr_quick_shell(
+async fn api_herdr_split(
     axum::extract::State(state): axum::extract::State<AppState>,
-    Query(q): Query<HerdrQuickShellQuery>,
+    Query(q): Query<HerdrSplitQuery>,
 ) -> Response {
     let Ok(a) = required_herdr_pane(q.pane) else {
         return missing_herdr_pane_response();

@@ -70,6 +70,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           className="relative min-w-0 flex-1 bg-bg-primary overflow-hidden"
         >
           {children}
+          <ConnectionOverlay onOpenSessions={openSessions} />
         </div>
         {!isDesktop && mobileOpen && (
           <div className="fixed inset-0 z-50 md:hidden">
@@ -83,7 +84,6 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
       <Toolbar />
 
-      <ConnectionOverlay />
     </div>
   )
 }

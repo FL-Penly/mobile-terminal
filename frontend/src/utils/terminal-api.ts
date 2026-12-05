@@ -30,6 +30,7 @@ interface HerdrPaneSummary {
 }
 
 export const isMissingHerdrPaneReason = (reason: string): boolean => (
+  reason === 'Herdr terminal is no longer available' ||
   /terminal (?:target )?\S+ (?:was )?not found|unknown terminal|no (?:such |live )?terminal/i.test(reason)
 )
 

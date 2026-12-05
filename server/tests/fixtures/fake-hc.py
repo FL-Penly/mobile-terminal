@@ -39,6 +39,11 @@ writer.flush()
 _, _, body = receive()
 request = json.loads(body)
 assert request["method"] == "terminal.attach" and request["params"]["terminal"] == "t1"
+if kind := os.environ.get("TEST_ATTACH_ERROR"):
+    reply(0, 0, json.dumps({"id": 1, "error": {"code": -32000, "data": {
+        "kind": kind, "hint": "read what it left: hc read t1"
+    }, "message": "terminal is unavailable"}}).encode())
+    sys.exit(0)
 reply(0, 0, b'{"id":1,"result":{"channel":1}}')
 assert receive()[1] == 1
 reply(1, 0, b"FULL-1")
