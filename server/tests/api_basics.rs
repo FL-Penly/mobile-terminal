@@ -331,6 +331,7 @@ async fn static_files_send_no_cache_and_etag() {
     let response = send_get(common::test_app_with_static_dir(temp.path().into()), "/").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["cache-control"], "no-cache");
+    assert_eq!(response.headers()["no-vary-search"], r#"params=("mux" "pane")"#);
     assert!(response.headers()["etag"]
         .to_str()
         .unwrap()
@@ -351,6 +352,7 @@ async fn static_files_return_304_for_matching_etag() {
         for value in [etag.clone(), format!("W/\"other\", {etag}"), "*".into()] {
             let response = static_request(app.clone(), path, &[("if-none-match", &value)]).await;
             assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+            assert_eq!(response.headers().contains_key("no-vary-search"), path == "/");
             assert_eq!(response.headers()["etag"], etag);
             assert_eq!(response.headers()["cache-control"], "no-cache");
             assert!(response
@@ -469,4 +471,40 @@ async fn precompressed_entry_tracks_hot_updates_and_partial_installs() {
     assert_eq!(updated.status(), StatusCode::OK);
     assert_eq!(updated.headers()["content-encoding"], "gzip");
     assert_ne!(updated.headers()["etag"], old_tag);
+}
+
+#[tokio::test(start_paused = true)]
+async fn prebuilt_gzip_serves_exact_bytes_and_rejects_an_obsolete_sidecar() {
+    use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+    use http_body_util::BodyExt;
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+
+    let dir = tempfile::tempdir().unwrap();
+    let raw = "first board".repeat(200);
+    let path = dir.path().join("goal-board.html");
+    std::fs::write(&path, &raw).unwrap();
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(raw.as_bytes()).unwrap();
+    let prebuilt = encoder.finish().unwrap();
+    let digest = Sha256::new().chain_update(&raw).chain_update(&prebuilt).finalize();
+    let app = common::test_app_with_static_dir(dir.path().into());
+    let encoding = [("accept-encoding", "gzip, deflate")];
+    let provisional = static_request(app.clone(), "/goal-board.html", &encoding).await;
+    assert_ne!(provisional.into_body().collect().await.unwrap().to_bytes(), prebuilt);
+    std::fs::write(path.with_extension("html.gz"), &prebuilt).unwrap();
+    std::fs::write(path.with_extension("html.gz.sha256"), format!("{digest:x}")).unwrap();
+    tokio::time::advance(std::time::Duration::from_secs(6)).await;
+    let first = static_request(app.clone(), "/goal-board.html", &encoding).await;
+    assert_eq!(first.headers()["content-encoding"], "gzip");
+    assert!(!first.headers().contains_key("no-vary-search"));
+    assert_eq!(first.into_body().collect().await.unwrap().to_bytes(), prebuilt);
+
+    let updated = "changed board".repeat(200);
+    std::fs::write(path, &updated).unwrap();
+    let next = static_request(app, "/goal-board.html", &encoding).await;
+    let body = next.into_body().collect().await.unwrap().to_bytes();
+    let mut text = String::new();
+    GzDecoder::new(body.as_ref()).read_to_string(&mut text).unwrap();
+    assert_eq!(text, updated);
 }

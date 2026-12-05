@@ -15,6 +15,8 @@ FRONTEND_DIST="$SCRIPT_DIR/frontend/dist/index.html"
 if [ ! -f "$FRONTEND_DIST" ] || [ -n "$(find \
     "$SCRIPT_DIR/frontend/src" \
     "$SCRIPT_DIR/frontend/public" \
+    "$SCRIPT_DIR/frontend/build-xterm.mjs" \
+    "$SCRIPT_DIR/frontend/precompress.mjs" \
     "$SCRIPT_DIR/frontend/index.html" \
     "$SCRIPT_DIR/frontend/package.json" \
     "$SCRIPT_DIR/frontend/package-lock.json" \

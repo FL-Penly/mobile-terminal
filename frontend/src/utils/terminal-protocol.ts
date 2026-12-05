@@ -5,7 +5,6 @@ export const CONTROL_PREFIX = 0x34
 export const DEFLATE_OUTPUT_PREFIX = 0x35
 export const FEATURES = ['heartbeat', 'deflate', 'rtt'] as const
 export const HEARTBEAT_TIMEOUT_MS = 15000
-export const LIVENESS_CHECK_INTERVAL_MS = 1000
 export const STABLE_CONNECTION_MS = 10000
 export const CONNECT_TIMEOUTS_MS = [10000, 15000, 20000]
 export const RECONNECT_DELAYS = [500, 1000, 2000, 3000, 5000]

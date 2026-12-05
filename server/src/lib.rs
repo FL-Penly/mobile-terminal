@@ -29,10 +29,7 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     process::{Command as StdCommand, Stdio},
-    sync::{
-
-        Arc, Condvar, Mutex,
-    },
+    sync::{Arc, Condvar, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -85,8 +82,8 @@ pub struct AppState {
     tmux_scan_trigger: Arc<tokio::sync::Notify>,
     core: herdr::Core,
     herdr_controllers: Arc<Mutex<HashMap<String, Vec<mpsc::Sender<HerdrInput>>>>>,
-    herdr_snapshot: Arc<Mutex<serde_json::Value>>,
-    herdr_event_tx: broadcast::Sender<serde_json::Value>,
+    herdr_snapshot: Arc<Mutex<Arc<HerdrSnapshot>>>,
+    herdr_event_tx: broadcast::Sender<Arc<HerdrSnapshot>>,
 }
 
 impl AppState {
@@ -101,13 +98,13 @@ impl AppState {
             tmux_scan_trigger: Arc::new(tokio::sync::Notify::new()),
             core: herdr::Core::default(),
             herdr_controllers: Arc::new(Mutex::new(HashMap::new())),
-            herdr_snapshot: Arc::new(Mutex::new(serde_json::json!({
+            herdr_snapshot: Arc::new(Mutex::new(Arc::new(HerdrSnapshot::new(serde_json::json!({
                 "mux": "herdr",
 
                 "panes": [],
                 "workspaces": [],
                 "agents": [],
-            }))),
+            }))))),
             herdr_event_tx,
         }
     }
@@ -364,37 +361,42 @@ fn start_herdr_events(state: AppState) {
 async fn run_herdr_event_session(state: &AppState) -> Result<(), String> {
     let mut events = herdr::EventSubscription::connect().await?;
     loop {
-        publish_herdr_snapshot(state, state.core.list().await?, None);
+        publish_herdr_snapshot(state, state.core.list().await?);
         events.changed().await?;
     }
 }
 
-fn publish_herdr_snapshot(
-    state: &AppState,
-    snapshot: serde_json::Value,
-    source_event: Option<serde_json::Value>,
-) {
-    let previous = get_herdr_snapshot(state);
-    let changed = previous != snapshot;
-    if changed {
-        if let Ok(mut current) = state.herdr_snapshot.lock() {
-            *current = snapshot.clone();
-        }
+#[derive(Default)]
+struct HerdrSnapshot {
+    data: serde_json::Value,
+    event: OnceLock<Event>,
+}
+
+impl HerdrSnapshot {
+    fn new(data: serde_json::Value) -> Self {
+        Self { data, event: OnceLock::new() }
     }
-    if changed || source_event.is_some() {
-        let _ = state.herdr_event_tx.send(serde_json::json!({
-            "herdr": snapshot,
-            "event": source_event,
-        }));
+
+    fn event(&self) -> Event {
+        self.event.get_or_init(|| {
+            Event::default().data(format!(r#"{{"event":null,"herdr":{}}}"#, self.data))
+        }).clone()
     }
 }
 
-fn get_herdr_snapshot(state: &AppState) -> serde_json::Value {
-    state
-        .herdr_snapshot
-        .lock()
-        .map(|snapshot| snapshot.clone())
-        .unwrap_or_else(|_| serde_json::json!({}))
+fn publish_herdr_snapshot(state: &AppState, data: serde_json::Value) {
+    let Ok(mut current) = state.herdr_snapshot.lock() else { return };
+    if current.data == data {
+        return;
+    }
+    *current = Arc::new(HerdrSnapshot::new(data));
+    // Only the pointer travels through the broadcast queue. Serialization
+    // happens outside the lock when the first viewer needs this revision.
+    let _ = state.herdr_event_tx.send(current.clone());
+}
+
+fn get_herdr_snapshot(state: &AppState) -> Arc<HerdrSnapshot> {
+    state.herdr_snapshot.lock().map(|snapshot| snapshot.clone()).unwrap_or_default()
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -411,7 +413,16 @@ async fn serve_static(req: Request, static_dir: PathBuf, cache: static_cache::St
         .ok()
         .filter(|m| m.is_file());
     if let Some(metadata) = metadata {
-        serve_file(&file_path, &metadata, req.headers(), &cache).await
+        let mut response = serve_file(&file_path, &metadata, req.headers(), &cache).await;
+        // Pane selection happens in the browser. The entry document is identical
+        // across these two query parameters, even when it is revalidated.
+        if path.is_empty() || path == "index.html" {
+            response.headers_mut().insert(
+                "no-vary-search",
+                axum::http::HeaderValue::from_static(r#"params=("mux" "pane")"#),
+            );
+        }
+        response
     } else {
         let index = static_dir.join("index.html");
         match tokio::fs::metadata(&index).await {
@@ -455,7 +466,7 @@ async fn serve_file(
         path.extension().and_then(|e| e.to_str()),
         Some("html" | "js" | "css" | "json" | "svg")
     );
-    if path.file_name().is_some_and(|name| name == "index.html")
+    if path.extension().is_some_and(|extension| extension == "html")
         && static_cache::prefers_encoding(headers, "br")
     {
         if let Some(contents) = cache.brotli(path, &etag, metadata.len()).await {
@@ -522,24 +533,7 @@ async fn ws_handler(
                 }
             };
             let herdr_state = state.clone();
-            let size = query.size.as_deref().and_then(|size| {
-                let (cols, rows) = size.split_once('x')?;
-                let cols = cols.parse::<std::num::NonZeroU16>().ok()?.get();
-                let rows = rows.parse::<std::num::NonZeroU16>().ok()?.get();
-                Some((cols, rows))
-            });
-            let ws = if size.is_some() {
-                ws.protocols(["tty.herdr.v1", "tty"])
-            } else {
-                ws.protocols(["tty"])
-            };
-            let initial = size.filter(|_| ws.selected_protocol().is_some_and(|p| p == "tty.herdr.v1"))
-                .map(|(cols, rows)| TerminalInit {
-                    cols,
-                    rows,
-                    features: ["deflate", "rtt", "heartbeat", "attach-cache"].map(str::to_owned).to_vec(),
-                    blocks: Vec::new(),
-                });
+            let (ws, initial) = negotiate_upgrade(ws, query.size.as_deref(), LinkMode::Herdr);
             ws.on_upgrade(move |socket| handle_herdr_terminal(socket, herdr_state, pane_id, initial))
         }
         Some(other) => json_error(
@@ -547,10 +541,42 @@ async fn ws_handler(
             &format!("Unsupported terminal multiplexer: {}", other),
             StatusCode::BAD_REQUEST,
         ),
-        None => ws
-            .protocols(["tty"])
-            .on_upgrade(move |socket| handle_terminal(socket, state)),
+        None => {
+            let (ws, initial) = negotiate_upgrade(ws, query.size.as_deref(), LinkMode::Pty);
+            ws.on_upgrade(move |socket| handle_terminal(socket, state, initial))
+        }
     }
+}
+
+// The protocol fixes the feature set. Legacy peers choose "tty" and still
+// exchange the original init message before creating a controller or PTY.
+fn negotiate_upgrade(
+    ws: WebSocketUpgrade,
+    size: Option<&str>,
+    mode: LinkMode,
+) -> (WebSocketUpgrade, Option<TerminalInit>) {
+    let dimensions = size.and_then(|size| {
+        let (cols, rows) = size.split_once('x')?;
+        Some((
+            cols.parse::<std::num::NonZeroU16>().ok()?.get(),
+            rows.parse::<std::num::NonZeroU16>().ok()?.get(),
+        ))
+    });
+    let Some((cols, rows)) = dimensions else {
+        return (ws.protocols(["tty"]), None);
+    };
+    let (protocol, features): (_, &[&str]) = match mode {
+        LinkMode::Pty => ("tty.pty.v1", &["deflate", "rtt"]),
+        LinkMode::Herdr => ("tty.herdr.v1", &["deflate", "rtt", "heartbeat", "attach-cache"]),
+    };
+    let ws = ws.protocols([protocol, "tty"]);
+    let init = ws.selected_protocol().is_some_and(|p| p == protocol).then(|| TerminalInit {
+        cols,
+        rows,
+        features: features.iter().map(|name| (*name).to_owned()).collect(),
+        blocks: Vec::new(),
+    });
+    (ws, init)
 }
 
 enum HerdrInput {
@@ -736,10 +762,8 @@ async fn handle_herdr_terminal(socket: WebSocket, state: AppState, pane_id: Stri
                         bytes
                     };
                     if let Some(packet) = attach_cache.as_mut().and_then(|cache| cache.pack(&bytes)) {
-                        let Ok(frame) = encoder.encode(&packet) else { break };
-                        let mut packed = BytesMut::from(frame.as_ref());
-                        packed[0] = if features.deflate { b'6' } else { b'7' };
-                        if ws_sender.send(Message::Binary(packed.freeze())).await.is_err() { break; }
+                        let Ok(frame) = encoder.encode_frame(&packet, b'7', b'6') else { break };
+                        if ws_sender.send(Message::Binary(frame)).await.is_err() { break; }
                     } else if emit(&mut ws_sender, &mut encoder, &bytes).await.is_err() {
                         break;
                     }
@@ -865,14 +889,18 @@ async fn handle_herdr_terminal(socket: WebSocket, state: AppState, pane_id: Stri
     tracing::info!("Herdr terminal session {} ended", pane_id);
 }
 
-async fn handle_terminal(socket: WebSocket, state: AppState) {
+async fn handle_terminal(socket: WebSocket, state: AppState, initial: Option<TerminalInit>) {
     let (mut ws_sender, mut ws_receiver) = socket.split();
 
-    // Step 1: Wait for the auth/init message from client
-    // Client sends: JSON {"AuthToken":"","columns":80,"rows":24}
-    let Some(init) = read_init_message(&mut ws_receiver, INIT_MESSAGE_TIMEOUT).await else {
-        tracing::warn!("No init message received");
-        return;
+    let init = match initial {
+        Some(init) => init,
+        None => {
+            let Some(init) = read_init_message(&mut ws_receiver, INIT_MESSAGE_TIMEOUT).await else {
+                tracing::warn!("No init message received");
+                return;
+            };
+            init
+        }
     };
     let (init_cols, init_rows) = (init.cols, init.rows);
     let features = negotiate(&init.features, LinkMode::Pty);
@@ -1571,7 +1599,7 @@ fn resolve_terminal_cwd(
                     )
                 })?;
             let snapshot = get_herdr_snapshot(state);
-            snapshot
+            snapshot.data
                 .get("panes")
                 .and_then(serde_json::Value::as_array)
                 .and_then(|panes| {
@@ -2883,8 +2911,9 @@ fn apply_patch(git_root: &str, patch: &str, args: &[&str]) -> Result<String, Str
 async fn api_herdr_list(axum::extract::State(state): axum::extract::State<AppState>) -> Response {
     match state.core.list().await {
         Ok(payload) => {
-            publish_herdr_snapshot(&state, payload.clone(), None);
-            Json(payload).into_response()
+            let response = Json(&payload).into_response();
+            publish_herdr_snapshot(&state, payload);
+            response
         }
         Err(error) => {
             tracing::warn!("Failed to list herdr panes: {}", error);
@@ -4002,12 +4031,8 @@ async fn api_events(
             (true, receiver, initial_state),
             move |(is_first, mut receiver, shared_state)| async move {
                 if is_first {
-                    let payload = serde_json::json!({
-                        "herdr": get_herdr_snapshot(&shared_state),
-                        "event": null,
-                    });
                     return Some((
-                        Ok::<Event, Infallible>(Event::default().data(payload.to_string())),
+                        Ok::<Event, Infallible>(get_herdr_snapshot(&shared_state).event()),
                         (false, receiver, shared_state),
                     ));
                 }
@@ -4015,7 +4040,7 @@ async fn api_events(
                     match receiver.recv().await {
                         Ok(payload) => {
                             return Some((
-                                Ok::<Event, Infallible>(Event::default().data(payload.to_string())),
+                                Ok::<Event, Infallible>(payload.event()),
                                 (false, receiver, shared_state),
                             ));
                         }
@@ -4038,15 +4063,15 @@ async fn api_events(
     let shared_state = state.clone();
 
     let stream =
-        futures_util::stream::unfold((true, String::new()), move |(is_first, prev_json)| {
+        futures_util::stream::unfold(None, move |previous| {
             let explicit_tty = explicit_tty.clone();
             let shared_state = shared_state.clone();
             async move {
-                if !is_first {
+                if previous.is_some() {
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
 
-                let payload = tokio::task::spawn_blocking(move || {
+                let (mut payload, scanned_at) = tokio::task::spawn_blocking(move || {
                     let client_tty = get_effective_client_tty(&shared_state, explicit_tty);
                     let tty_clone = client_tty.clone();
                     let cwd = get_cwd(tty_clone.clone());
@@ -4078,41 +4103,35 @@ async fn api_events(
                         None => false,
                     };
 
-                    serde_json::json!({
+                    let payload = serde_json::json!({
                         "branch": branch,
                         "path": path,
                         "tuiActive": tui_active,
                         "tmux": {
                             "sessions": snapshot.sessions,
                             "currentSession": current_session,
-                            "scannedAt": snapshot.scanned_at,
                             "projectGroups": snapshot.project_groups,
                             "otherSessions": snapshot.other_sessions,
                         }
-                    })
+                    });
+                    (payload, snapshot.scanned_at)
                 })
                 .await
-                .unwrap_or_else(|_| serde_json::json!({}));
+                .unwrap_or_else(|_| (serde_json::json!({}), 0));
 
-                let json_str = payload.to_string();
-                let mut comparison_payload = payload;
-                if let Some(tmux) = comparison_payload
-                    .get_mut("tmux")
-                    .and_then(|value| value.as_object_mut())
-                {
-                    tmux.insert("scannedAt".to_string(), serde_json::Value::Null);
+                if previous.as_ref() == Some(&payload) {
+                    return Some((None, previous));
                 }
-                let comparison_json = comparison_payload.to_string();
-                if !is_first && comparison_json == prev_json {
-                    return Some((
-                        Ok::<Event, Infallible>(Event::default().comment("no-change")),
-                        (false, prev_json),
-                    ));
+                if let Some(tmux) = payload.get_mut("tmux").and_then(serde_json::Value::as_object_mut) {
+                    tmux.insert("scannedAt".into(), scanned_at.into());
                 }
-                let event = Event::default().data(json_str.clone());
-                Some((Ok::<Event, Infallible>(event), (false, comparison_json)))
+                let event = Event::default().data(payload.to_string());
+                if let Some(tmux) = payload.get_mut("tmux").and_then(serde_json::Value::as_object_mut) {
+                    tmux.remove("scannedAt");
+                }
+                Some((Some(Ok::<Event, Infallible>(event)), Some(payload)))
             }
-        });
+        }).filter_map(std::future::ready);
 
     Sse::new(stream)
         .keep_alive(
@@ -6179,7 +6198,7 @@ mod tests {
     #[test]
     fn herdr_git_context_uses_the_requested_pane_foreground_cwd() {
         let state = AppState::new("zsh", PathBuf::new());
-        *state.herdr_snapshot.lock().unwrap() = serde_json::json!({
+        publish_herdr_snapshot(&state, serde_json::json!({
             "panes": [
                 {
                     "pane_id": "w1:p1",
@@ -6188,7 +6207,7 @@ mod tests {
                 },
                 { "pane_id": "w2:p1", "cwd": "/repo/two" }
             ]
-        });
+        }));
 
         let first = resolve_terminal_cwd(
             &state,

@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import {
-  CONTROL_PREFIX, OUTPUT_PREFIX, DEFLATE_OUTPUT_PREFIX, createOutputInflater, HEARTBEAT_TIMEOUT_MS, LIVENESS_CHECK_INTERVAL_MS,
+  CONTROL_PREFIX, OUTPUT_PREFIX, DEFLATE_OUTPUT_PREFIX, createOutputInflater, HEARTBEAT_TIMEOUT_MS,
   STABLE_CONNECTION_MS, encodeInitMessage, parseControlMessage, reconnectDelay, connectTimeout,
   encodePingMessage, RTT_PROBE_INTERVAL_MS, type ControlMessage,
 } from '../utils/terminal-protocol'
@@ -161,8 +161,6 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const chunks = writeBufferRef.current
     if (chunks.length === 0) return
     
-    rafIdRef.current = null
-    
     let combined: Uint8Array
     if (chunks.length === 1) {
       combined = chunks[0]
@@ -291,15 +289,16 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       : ''
     const previous = previousAttach.current?.pane === nextTarget.paneId ? [...previousAttach.current.cache.blocks] : []
     const retained = nextTarget.mux === 'herdr' ? new AttachCache() : null
-    const initial = retained && previous.length === 0 && hasMeasuredSize.current ? dimensionsRef.current : null
-    const sizeQuery = initial ? `&size=${initial.cols}x${initial.rows}` : ''
+    const initial = previous.length === 0 && hasMeasuredSize.current ? dimensionsRef.current : null
+    const upgradeProtocol = retained ? 'tty.herdr.v1' : 'tty.pty.v1'
+    const sizeQuery = initial ? `${wsParams ? '&' : '?'}size=${initial.cols}x${initial.rows}` : ''
     const wsUrl = `${protocol}//${host}${path}/ws${wsParams}${sizeQuery}`
 
     const attemptStartedAt = Date.now()
     let opened = false
     let receivedOutput = false
     markStartup('ws-start')
-    const ws = new WebSocket(wsUrl, initial ? ['tty.herdr.v1', 'tty'] : ['tty'])
+    const ws = new WebSocket(wsUrl, initial ? [upgradeProtocol, 'tty'] : ['tty'])
     ws.binaryType = 'arraybuffer'
     wsRef.current = ws
 
@@ -311,7 +310,7 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     let probeId = 0
     let outstandingProbe: { id: number; sentAt: number } | null = null
     let stableTimer: number | null = null
-    let deadline = Date.now() + adaptiveLivenessTimeout(HEARTBEAT_TIMEOUT_MS)
+    let deadline = 0
     let closedControl: Extract<ControlMessage, { type: 'closed' }> | null = null
     const isCurrent = () => generation === connectionGenerationRef.current && wsRef.current === ws
 
@@ -354,7 +353,7 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       window.clearTimeout(connectTimer)
       if (probeTimer !== null) window.clearInterval(probeTimer)
       if (stableTimer !== null) window.clearTimeout(stableTimer)
-      if (livenessTimer !== null) window.clearInterval(livenessTimer)
+      if (livenessTimer !== null) window.clearTimeout(livenessTimer)
     }
 
     ws.onopen = () => {
@@ -369,7 +368,7 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setClientTty(null)
       const { cols, rows } = dimensionsRef.current
       try {
-        if (ws.protocol === 'tty.herdr.v1' && initial) {
+        if (ws.protocol === upgradeProtocol && initial) {
           if (cols !== initial.cols || rows !== initial.rows) {
             ws.send(encoder.encode('1' + JSON.stringify({ columns: cols, rows })))
           }
@@ -397,7 +396,7 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         receivedOutput = true
         markStartup('first-output')
       }
-      if (nextTarget.mux === 'tmux' && !clientTtyRef.current) {
+      if (nextTarget.mux === 'tmux' && !clientTtyRef.current && payload.includes(0x5d)) {
         const text = new TextDecoder().decode(payload)
         const match = text.match(/\]7337;(\/dev\/[A-Za-z0-9/]+)/)
         if (match) {
@@ -408,16 +407,27 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       writeBufferRef.current.push(payload)
       writeTotalRef.current += payload.length
       const SAFETY_VALVE = 512 * 1024
-      if (writeTotalRef.current > SAFETY_VALVE) {
+      if (rafIdRef.current === null) {
+        // Start parsing an isolated echo immediately. During a burst, combine
+        // subsequent packets until the next paint or the byte limit.
         flushBuffer()
-      } else if (rafIdRef.current === null) {
-        rafIdRef.current = requestAnimationFrame(flushBuffer)
+        const drain = () => {
+          if (writeBufferRef.current.length === 0) {
+            rafIdRef.current = null
+          } else {
+            flushBuffer()
+            rafIdRef.current = requestAnimationFrame(drain)
+          }
+        }
+        rafIdRef.current = requestAnimationFrame(drain)
+      } else if (writeTotalRef.current > SAFETY_VALVE) {
+        flushBuffer()
       }
     }
 
     ws.onmessage = (event) => {
       if (!isCurrent()) return
-      deadline = Date.now() + adaptiveLivenessTimeout(HEARTBEAT_TIMEOUT_MS)
+      if (livenessTimer !== null) deadline = Date.now() + adaptiveLivenessTimeout(HEARTBEAT_TIMEOUT_MS)
       const data = new Uint8Array(event.data as ArrayBuffer)
       if (data.length === 0) return
       const command = data[0]
@@ -450,9 +460,15 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             probeTimer = window.setInterval(probe, RTT_PROBE_INTERVAL_MS)
           }
           if (control.features.includes('heartbeat') && nextTarget.mux === 'herdr' && livenessTimer === null) {
-            livenessTimer = window.setInterval(() => {
-              if (Date.now() >= deadline) scheduleReconnect('Connection timed out')
-            }, LIVENESS_CHECK_INTERVAL_MS)
+            deadline = Date.now() + adaptiveLivenessTimeout(HEARTBEAT_TIMEOUT_MS)
+            const check = () => {
+              const remaining = deadline - Date.now()
+              if (remaining <= 0) scheduleReconnect('Connection timed out')
+              // A new message can shorten an adaptive deadline, but never to
+              // less than the base timeout from its arrival.
+              else livenessTimer = window.setTimeout(check, Math.min(remaining, HEARTBEAT_TIMEOUT_MS))
+            }
+            check()
           }
         } else if (control?.type === 'pong') {
           if (outstandingProbe?.id === control.id) {
@@ -801,6 +817,7 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [])
 
   const resize = useCallback((cols: number, rows: number) => {
+    if (hasMeasuredSize.current && dimensionsRef.current.cols === cols && dimensionsRef.current.rows === rows) return
     hasMeasuredSize.current = true
     dimensionsRef.current = { cols, rows }
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {

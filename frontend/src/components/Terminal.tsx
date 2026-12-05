@@ -90,9 +90,10 @@ export const Terminal = () => {
         sent = false
         return
       }
+      if (sent) return
       const bounds = element.getBoundingClientRect()
       const top = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2)
-      if (!top || !element.contains(top) || sent) return
+      if (!top || !element.contains(top)) return
 
       sent = true
       void fetch('/api/herdr/seen', {

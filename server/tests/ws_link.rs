@@ -241,3 +241,24 @@ async fn measured_herdr_upgrade_starts_without_a_second_init_message() {
     assert_eq!(receive(&mut client).await.into_data()[0], b'5');
     client.close(None).await.unwrap();
 }
+
+#[tokio::test]
+#[serial]
+async fn measured_pty_upgrade_negotiates_only_pty_features() {
+    let server = Server::start(&[]).await;
+    let url = server.url.split('?').next().unwrap();
+    for (size, protocol) in [("52x46", "tty.pty.v1"), ("0x46", "tty"), ("65536x2", "tty")] {
+        let mut request = format!("{url}?size={size}").into_client_request().unwrap();
+        request.headers_mut().insert("sec-websocket-protocol", "tty.pty.v1, tty".parse().unwrap());
+        let (mut client, response) = connect_async(request).await.unwrap();
+        assert_eq!(response.headers()["sec-websocket-protocol"], protocol);
+        if protocol == "tty" {
+            // Legacy initialization still owns both the feature set and size.
+            client.send(Message::Text(r#"{"columns":80,"rows":24,"features":["rtt"]}"#.into())).await.unwrap();
+            assert_eq!(control(receive(&mut client).await)["features"], json!(["rtt"]));
+        } else {
+            assert_eq!(control(receive(&mut client).await)["features"], json!(["deflate", "rtt"]));
+        }
+        client.close(None).await.unwrap();
+    }
+}

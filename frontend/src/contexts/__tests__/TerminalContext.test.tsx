@@ -702,6 +702,29 @@ describe('TerminalContext', () => {
   })
 
 
+  it('delivers an idle echo immediately and flushes a burst in order before disconnect', () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('WebSocket', MockWebSocket)
+    render(<TerminalProvider><ContextCapture /></TerminalProvider>)
+    const ws = MockWebSocket.instances[0]
+    act(() => ws.open())
+    const result: string[] = []
+    getContext().subscribeOutput(chunk => result.push(typeof chunk === 'string' ? chunk : new TextDecoder().decode(chunk)))
+    const output = (s: string) => act(() => ws.onmessage?.({ data: new TextEncoder().encode('0' + s).buffer }))
+    output('A')
+    expect(result).toEqual(['A'])
+    output('B')
+    output('C')
+    expect(result).toEqual(['A'])
+    act(() => vi.advanceTimersToNextFrame())
+    expect(result.join('')).toBe('ABC')
+    output('D')
+    act(() => ws.onclose?.({ reason: '' }))
+    expect(result.join('')).toBe('ABCD')
+    act(() => vi.advanceTimersToNextFrame())
+    expect(result.join('')).toBe('ABCD')
+  })
+
   it('decodes compressed output, preserves raw notices and detects the compressed tty marker', () => {
     vi.useFakeTimers()
     vi.stubGlobal('WebSocket', MockWebSocket)

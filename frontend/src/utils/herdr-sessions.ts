@@ -56,6 +56,17 @@ export interface HerdrSessions {
 
 const nonEmpty = (value?: string | null) => value?.trim() || undefined
 
+function groupBy<T, K>(rows: T[], key: (row: T) => K): Map<K, T[]> {
+  const groups = new Map<K, T[]>()
+  for (const row of rows) {
+    const id = key(row)
+    const group = groups.get(id)
+    if (group) group.push(row)
+    else groups.set(id, [row])
+  }
+  return groups
+}
+
 // Herdr labels an unnamed tab with its 1-based position in the workspace (tab.list order),
 // so only a label that differs from that position is a name the user gave it.
 const herdrTabNames = (tabs: HerdrTab[]) => {
@@ -108,12 +119,13 @@ export const mapHerdrSessions = (payload: HerdrListPayload): HerdrSessions => {
       agentStatus: agent?.agent_status ?? pane.agent_status ?? 'unknown',
     }
   }
+  const byWorkspace = groupBy(panes, pane => pane.workspace_id)
   const workspaceIds = new Set(workspaces.map(workspace => workspace.workspace_id))
   return {
     projectGroups: workspaces.map(workspace => ({
       projectRoot: workspace.workspace_id,
       displayName: nonEmpty(workspace.label) ?? workspace.workspace_id,
-      sessions: panes.filter(pane => pane.workspace_id === workspace.workspace_id).map(toSession),
+      sessions: (byWorkspace.get(workspace.workspace_id) ?? []).map(toSession),
     })),
     otherSessions: panes.filter(pane => !workspaceIds.has(pane.workspace_id)).map(toSession),
   }
@@ -225,13 +237,16 @@ export const buildHerdrTree = (payload: HerdrListPayload | null): HerdrTreeWorks
       backgroundTasks: agent ? taskCount(firstToken('lens_bg', pane.tokens, agentInfo?.tokens)) : undefined,
     }
   }
+  const panesByWorkspace = groupBy(panes, pane => pane.workspace_id)
+  const tabsByWorkspace = groupBy(payload.tabs ?? [], tab => tab.workspace_id)
   const workspaceRows = (workspaceId: string, label: string, activeTabId?: string): HerdrTreeWorkspace => {
-    const own = panes.filter(pane => pane.workspace_id === workspaceId).map(toPane)
-    const knownTabs = (payload.tabs ?? []).filter(tab => tab.workspace_id === workspaceId)
+    const own = (panesByWorkspace.get(workspaceId) ?? []).map(toPane)
+    const byTab = groupBy(own, pane => pane.tabId)
+    const knownTabs = tabsByWorkspace.get(workspaceId) ?? []
     const known = new Set(knownTabs.map(tab => tab.tab_id))
     const tabs: HerdrTreeTab[] = []
     knownTabs.forEach((tab, index) => {
-      const [head, ...under] = own.filter(pane => pane.tabId === tab.tab_id)
+      const [head, ...under] = byTab.get(tab.tab_id) ?? []
       const name = tabNames.get(tab.tab_id)
       if (head) tabs.push({
         tabId: tab.tab_id, position: index + 1, label: name?.label ?? String(index + 1),

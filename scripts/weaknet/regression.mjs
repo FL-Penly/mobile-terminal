@@ -161,9 +161,28 @@ try{
     });
     const res=await response;assert.equal(res.status(),200);const body=await res.json();assert.ok(fs.existsSync(body.path));assert.ok(path.basename(body.path).includes('mtbench-paste'));assert.equal(fs.readFileSync(body.path).toString('base64'),'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aR2cAAAAASUVORK5CYII=');fs.unlinkSync(body.path);return body;
   }finally{await r.context.close();await cleanPane();}});
-  await check('13 goal and prompt boards load with gzip',async()=>{
-    const context=await browser.newContext({serviceWorkers:'block',viewport:{width:390,height:844}});
-    try{const records=[];for(const name of ['goal-board.html','prompt-board.html']){const page=await context.newPage();const response=await page.goto('http://127.0.0.1:7712/'+name);assert.equal(response.status(),200);assert.equal(response.headers()['content-encoding'],'gzip');await page.locator('#status').filter({hasText:name==='goal-board.html'?'已加载':'已同步'}).waitFor({timeout:10000});await page.locator('#detail').waitFor();records.push({name,title:await page.title(),status:await page.locator('#status').innerText(),encoding:response.headers()['content-encoding']});await page.close();}return records;}finally{await context.close();}
+  await check('13 goal and prompt boards load with negotiated compression', async () => {
+    const context = await browser.newContext({serviceWorkers: 'block', viewport: {width: 390, height: 844}});
+    try {
+      const records = [];
+      for (const encoding of ['gzip', 'br']) {
+        const page = await context.newPage();
+        const cdp = await context.newCDPSession(page);
+        await cdp.send('Network.enable');
+        await cdp.send('Network.setCacheDisabled', {cacheDisabled: true});
+        await cdp.send('Network.setAcceptedEncodings', {encodings: [encoding]});
+        for (const name of ['goal-board.html', 'prompt-board.html']) {
+          const response = await page.goto('http://127.0.0.1:7712/' + name);
+          assert.equal(response.status(), 200);
+          assert.equal(response.headers()['content-encoding'], encoding, name + ' requested ' + (await response.request().allHeaders())['accept-encoding']);
+          await page.locator('#status').filter({hasText: name === 'goal-board.html' ? '已加载' : '已同步'}).waitFor({timeout: 10000});
+          await page.locator('#detail').waitFor();
+          records.push({name, title: await page.title(), status: await page.locator('#status').innerText(), encoding});
+        }
+        await page.close();
+      }
+      return records;
+    } finally { await context.close(); }
   });
   await check('9/10 plain shell and tmux restore within two minutes',async()=>{
     const start=Date.now();spawnSync('tmux',['-L','mtbench','kill-server'],{stdio:'ignore'});

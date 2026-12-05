@@ -21,6 +21,7 @@ struct Entry {
     etag: String,
     raw: Bytes,
     gzip: Option<Bytes>,
+    retry_sidecar_at: Option<tokio::time::Instant>,
     brotli: Option<Bytes>,
 }
 
@@ -35,7 +36,7 @@ pub(crate) struct StaticCache(Arc<Mutex<Entries>>);
 
 impl StaticCache {
     pub(crate) async fn brotli(&self, path: &Path, etag: &str, size: u64) -> Option<Bytes> {
-        if size > MAX_FILE_BYTES || path.file_name()? != "index.html" {
+        if size > MAX_FILE_BYTES || path.extension()? != "html" {
             return None;
         }
         self.read(path, etag, size, false).await.ok()?;
@@ -44,38 +45,7 @@ impl StaticCache {
         if let Some(encoded) = &entry.brotli {
             return Some(encoded.clone());
         }
-        let raw = entry.raw.clone();
-        let checksum = path.with_file_name("index.html.br.sha256");
-        let mut expected = String::new();
-        tokio::fs::File::open(checksum)
-            .await
-            .ok()?
-            .take(65)
-            .read_to_string(&mut expected)
-            .await
-            .ok()?;
-        if expected.len() != 64 {
-            return None;
-        }
-        let mut encoded = Vec::new();
-        let file = tokio::fs::File::open(path.with_file_name("index.html.br"))
-            .await
-            .ok()?;
-        file.take(raw.len() as u64 + 1)
-            .read_to_end(&mut encoded)
-            .await
-            .ok()?;
-        if encoded.is_empty() || encoded.len() >= raw.len() {
-            return None;
-        }
-        let actual = Sha256::new()
-            .chain_update(&raw)
-            .chain_update(&encoded)
-            .finalize();
-        if format!("{actual:x}") != expected {
-            return None;
-        }
-        let encoded = Bytes::from(encoded);
+        let encoded = read_sidecar(path, &entry.raw, "br").await?;
         if cache.bytes + encoded.len() <= MAX_CACHE_BYTES {
             cache.files.get_mut(path)?.brotli = Some(encoded.clone());
             cache.bytes += encoded.len();
@@ -96,30 +66,46 @@ impl StaticCache {
         // Single-flight reads/compression avoid multiplying CPU and allocations
         // during concurrent refreshes. API and terminal traffic never use this lock.
         let mut cache = self.0.lock().await;
-        if let Some(entry) = cache.files.get(path) {
-            if entry.etag == etag && (!gzip || entry.gzip.is_some()) {
-                return Ok(if gzip {
-                    (entry.gzip.as_ref().unwrap().clone(), true)
-                } else {
-                    (entry.raw.clone(), false)
-                });
+        let cached = cache.files.get(path).filter(|entry| entry.etag == etag);
+        if let Some(entry) = cached {
+            if !gzip {
+                return Ok((entry.raw.clone(), false));
+            }
+            if let Some(encoded) = &entry.gzip {
+                if entry.retry_sidecar_at.is_none_or(|retry| tokio::time::Instant::now() < retry) {
+                    return Ok((encoded.clone(), true));
+                }
             }
         }
-        let (raw, brotli) = match cache.files.get(path).filter(|entry| entry.etag == etag) {
-            Some(entry) => (entry.raw.clone(), entry.brotli.clone()),
-            None => (tokio::fs::read(path).await?.into(), None),
+        let (raw, brotli, fallback) = match cached {
+            Some(entry) => (entry.raw.clone(), entry.brotli.clone(), entry.gzip.clone()),
+            None => (tokio::fs::read(path).await?.into(), None, None),
         };
+        let mut retry_sidecar_at = None;
         let compressed = if gzip {
-            let input = raw.clone();
-            Some(
-                tokio::task::spawn_blocking(move || {
-                    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-                    encoder.write_all(&input)?;
-                    encoder.finish().map(Bytes::from)
-                })
-                .await
-                .map_err(std::io::Error::other)??,
-            )
+            Some(match read_sidecar(path, &raw, "gz").await {
+                Some(encoded) => encoded,
+                None => {
+                    // The HTML may have arrived before its sidecars. Keep the
+                    // working fallback and check again on a later body request.
+                    if path.extension().is_some_and(|extension| extension == "html") {
+                        retry_sidecar_at = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(5));
+                    }
+                    match fallback {
+                        Some(encoded) => encoded,
+                        None => {
+                            let input = raw.clone();
+                            tokio::task::spawn_blocking(move || {
+                                let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+                                encoder.write_all(&input)?;
+                                encoder.finish().map(Bytes::from)
+                            })
+                            .await
+                            .map_err(std::io::Error::other)??
+                        }
+                    }
+                }
+            })
         } else {
             None
         };
@@ -147,12 +133,50 @@ impl StaticCache {
                     etag: etag.into(),
                     raw,
                     gzip: compressed,
+                    retry_sidecar_at,
                     brotli,
                 },
             );
         }
         Ok(response)
     }
+}
+
+async fn read_sidecar(path: &Path, raw: &[u8], suffix: &str) -> Option<Bytes> {
+    if path.extension()? != "html" {
+        return None;
+    }
+    let checksum = path.with_extension(format!("html.{suffix}.sha256"));
+    let mut expected = String::new();
+    tokio::fs::File::open(checksum)
+        .await
+        .ok()?
+        .take(65)
+        .read_to_string(&mut expected)
+        .await
+        .ok()?;
+    if expected.len() != 64 {
+        return None;
+    }
+    let mut encoded = Vec::new();
+    let file = tokio::fs::File::open(path.with_extension(format!("html.{suffix}")))
+        .await
+        .ok()?;
+    file.take(raw.len() as u64 + 1)
+        .read_to_end(&mut encoded)
+        .await
+        .ok()?;
+    if encoded.is_empty() || encoded.len() >= raw.len() {
+        return None;
+    }
+    let actual = Sha256::new()
+        .chain_update(raw)
+        .chain_update(&encoded)
+        .finalize();
+    if format!("{actual:x}") != expected {
+        return None;
+    }
+    Some(encoded.into())
 }
 
 pub(crate) fn file_etag(metadata: &std::fs::Metadata) -> String {

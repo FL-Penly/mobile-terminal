@@ -102,18 +102,23 @@ impl OutputEncoder {
     }
 
     pub fn encode(&mut self, payload: &[u8]) -> std::io::Result<Bytes> {
-        let (prefix, output) = match self.compressor.as_mut() {
-            Some(compressor) => {
+        self.encode_frame(payload, OUTPUT_PREFIX, DEFLATE_OUTPUT_PREFIX)
+    }
+
+    pub fn encode_frame(&mut self, payload: &[u8], raw: u8, deflated: u8) -> std::io::Result<Bytes> {
+        // A sync flush alone costs more than a single keystroke echo. Bypass
+        // the stream for tiny frames so both dictionaries remain in sync.
+        if payload.len() > 4 {
+            if let Some(compressor) = &mut self.compressor {
+                compressor.get_mut().push(deflated);
                 compressor.write_all(payload)?;
-                // Sync flush makes every message immediately decodable without resetting the dictionary.
                 compressor.flush()?;
-                (DEFLATE_OUTPUT_PREFIX, std::mem::take(compressor.get_mut()))
+                return Ok(std::mem::take(compressor.get_mut()).into());
             }
-            None => (OUTPUT_PREFIX, payload.to_vec()),
-        };
-        let mut frame = Vec::with_capacity(output.len() + 1);
-        frame.push(prefix);
-        frame.extend_from_slice(&output);
+        }
+        let mut frame = Vec::with_capacity(payload.len() + 1);
+        frame.push(raw);
+        frame.extend_from_slice(payload);
         Ok(frame.into())
     }
 }
@@ -195,10 +200,17 @@ mod tests {
             .collect();
         for payload in [
             "first 中文\n".as_bytes().to_vec(),
+            b"x".to_vec(),
             entropy,
+            b"\r\n".to_vec(),
             vec![b'x'; 200_000],
         ] {
             let frame = encoder.encode(&payload).unwrap();
+            if payload.len() <= 4 {
+                assert_eq!(frame[0], OUTPUT_PREFIX);
+                assert_eq!(&frame[1..], &payload);
+                continue;
+            }
             assert_eq!(frame[0], DEFLATE_OUTPUT_PREFIX);
             let mut output = vec![0; payload.len() + 1];
             let before = decoder.total_out();
