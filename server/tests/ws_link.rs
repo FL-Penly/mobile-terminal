@@ -228,3 +228,16 @@ async fn silent_herdr_client_is_reclaimed_after_ten_minutes() {
     let _ = clock_task.await;
     assert!(closed.is_ok(), "silent herdr connection was not reclaimed");
 }
+
+#[tokio::test]
+#[serial]
+async fn measured_herdr_upgrade_starts_without_a_second_init_message() {
+    let server = Server::start(&[]).await;
+    let mut request = format!("{}&size=52x46", server.url).into_client_request().unwrap();
+    request.headers_mut().insert("sec-websocket-protocol", "tty.herdr.v1, tty".parse().unwrap());
+    let (mut client, response) = connect_async(request).await.unwrap();
+    assert_eq!(response.headers()["sec-websocket-protocol"], "tty.herdr.v1");
+    assert!(control(receive(&mut client).await)["features"].as_array().unwrap().contains(&json!("attach-cache")));
+    assert_eq!(receive(&mut client).await.into_data()[0], b'5');
+    client.close(None).await.unwrap();
+}

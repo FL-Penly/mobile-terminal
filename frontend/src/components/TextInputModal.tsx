@@ -168,6 +168,8 @@ export const TextInputModal: React.FC<TextInputBarProps> = ({
   const [deleteConfirm, setDeleteConfirm] = useState<number | null>(null)
   const [sendError, setSendError] = useState<string | null>(null)
   const [isSending, setIsSending] = useState(false)
+  const currentText = useRef(text)
+  currentText.current = text
   const [dumpResult, setDumpResult] = useState<DumpResult | null>(null)
   const [dumpError, setDumpError] = useState<string | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -269,6 +271,7 @@ export const TextInputModal: React.FC<TextInputBarProps> = ({
         return
       }
       pushHistory(text)
+      if (currentText.current !== text) return
       setSendError(null)
       setText('')
       sessionStorage.removeItem(DRAFT_KEY)
@@ -296,7 +299,7 @@ export const TextInputModal: React.FC<TextInputBarProps> = ({
   }, [text])
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+    if (!e.nativeEvent.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault()
       handleSend()
     }

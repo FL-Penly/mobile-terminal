@@ -5,10 +5,16 @@ import { describe, expect, it, vi } from 'vitest'
 const setup = (fetchResponse: () => Promise<Response>, options: {
   put?: () => Promise<void>
   open?: () => Promise<never>
+  etag?: string
+  path?: string
+  onlyRootCached?: boolean
 } = {}) => {
   const handlers = new Map<string, (event: unknown) => void>()
   const cache = {
-    match: vi.fn(async () => new Response('old app')),
+    match: vi.fn(async (key: Request | string) => {
+      if (options.onlyRootCached && key !== '/') return undefined
+      return new Response('old app', { headers: options.etag ? { ETag: options.etag } : undefined })
+    }),
     put: vi.fn(options.put ?? (async () => {})),
   }
   const fetch = vi.fn(fetchResponse)
@@ -21,7 +27,7 @@ const setup = (fetchResponse: () => Promise<Response>, options: {
   let response: Promise<Response> | undefined
   let background: Promise<unknown> | undefined
   handlers.get('fetch')?.({
-    request: { url: 'https://terminal.test/', method: 'GET', mode: 'navigate' },
+    request: { url: new URL(options.path ?? '/', 'https://terminal.test').href, method: 'GET', mode: 'navigate' },
     respondWith: (value: Promise<Response>) => { response = value },
     waitUntil: (value: Promise<unknown>) => { background = value },
   })
@@ -48,7 +54,7 @@ describe('application navigation cache', () => {
     })
     expect(await (await response)?.text()).toBe('new app')
     await expect(background).resolves.toBeUndefined()
-    expect(cache.match).not.toHaveBeenCalled()
+    expect(cache.match).toHaveBeenCalled()
   })
 
   it('does not wait for cache storage to open before showing the page', async () => {
@@ -80,8 +86,25 @@ describe('application navigation cache', () => {
     const { response, cache, fetch } = setup(async () => new Response('new app'))
     expect(await (await response)?.text()).toBe('new app')
     expect(cache.put).toHaveBeenCalledOnce()
-    expect(cache.match).not.toHaveBeenCalled()
+    expect(cache.match).toHaveBeenCalled()
     expect(fetch).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ cache: 'no-cache' }))
+  })
+
+  it('validates the cached pane document and reuses its body on a 304', async () => {
+    const { response, background, fetch, cache } = setup(async () => new Response(null, { status: 304 }), { etag: '"page-1"' })
+    expect(await (await response)?.text()).toBe('old app')
+    await background
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(fetch).toHaveBeenCalledWith(expect.anything(), { cache: 'no-store', headers: new Headers({ 'If-None-Match': '"page-1"' }) })
+    expect(cache.put).not.toHaveBeenCalled()
+  })
+
+  it('uses the root fallback offline without sending its validator for a board', async () => {
+    const { response, fetch } = setup(async () => new Response('board'), {
+      path: '/goal-board.html', onlyRootCached: true, etag: '"app"',
+    })
+    expect(await (await response)?.text()).toBe('board')
+    expect(fetch).toHaveBeenCalledWith(expect.anything(), { cache: 'no-cache' })
   })
 
   it('opens the cached page on a slow link and keeps downloading for the next open', async () => {

@@ -1,0 +1,1997 @@
+[
+  {
+    "profile": "P0",
+    "action": "首次打开",
+    "unit": "ms",
+    "baseline": {
+      "median": 571,
+      "min": 565,
+      "max": 575,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 558,
+      "min": 515,
+      "max": 561,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "首次打开",
+    "unit": "B",
+    "baseline": {
+      "median": 75432,
+      "min": 75432,
+      "max": 75432,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 77524,
+      "min": 77524,
+      "max": 77524,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "首次打开至可读",
+    "unit": "ms",
+    "baseline": {
+      "median": 443,
+      "min": 429,
+      "max": 450,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 410,
+      "min": 387,
+      "max": 422,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "首次打开文档",
+    "unit": "B",
+    "baseline": {
+      "median": 235035,
+      "min": 235035,
+      "max": 235035,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 183123,
+      "min": 183123,
+      "max": 183123,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "首次打开文档",
+    "unit": "ms",
+    "baseline": {
+      "median": 5,
+      "min": 4.5,
+      "max": 6.6,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 6.1,
+      "min": 5.8,
+      "max": 15.3,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "首次打开握手",
+    "unit": "ms",
+    "baseline": {
+      "median": 60.79999999999998,
+      "min": 56.60000000000002,
+      "max": 62.5,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 58.60000000000002,
+      "min": 57.5,
+      "max": 59.20000000000002,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "首次打开握手后至首块",
+    "unit": "ms",
+    "baseline": {
+      "median": 64.90000000000003,
+      "min": 62.5,
+      "max": 71.0,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 13.699999999999989,
+      "min": 12.199999999999989,
+      "max": 14.899999999999977,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "首次打开首块至可读",
+    "unit": "ms",
+    "baseline": {
+      "median": 71.89999999999998,
+      "min": 64.89999999999998,
+      "max": 79.10000000000002,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 74.10000000000002,
+      "min": 70.5,
+      "max": 86.69999999999999,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "同页热刷新",
+    "unit": "ms",
+    "baseline": {
+      "median": 422,
+      "min": 420,
+      "max": 438,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 421,
+      "min": 356,
+      "max": 435,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "同页热刷新",
+    "unit": "B",
+    "baseline": {
+      "median": 75370,
+      "min": 75370,
+      "max": 75370,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 77426,
+      "min": 77426,
+      "max": 77426,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "同页热刷新至可读",
+    "unit": "ms",
+    "baseline": {
+      "median": 324,
+      "min": 318,
+      "max": 331,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 317,
+      "min": 246,
+      "max": 323,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "同页热刷新文档",
+    "unit": "B",
+    "baseline": {
+      "median": 300,
+      "min": 300,
+      "max": 300,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 300,
+      "min": 300,
+      "max": 300,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "同页热刷新文档",
+    "unit": "ms",
+    "baseline": {
+      "median": 4.4,
+      "min": 3,
+      "max": 4.5,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 7.2,
+      "min": 5.7,
+      "max": 7.6,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "同页热刷新握手",
+    "unit": "ms",
+    "baseline": {
+      "median": 56.599999999999994,
+      "min": 55.400000000000006,
+      "max": 60.500000000000014,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 61.0,
+      "min": 60.39999999999999,
+      "max": 63.69999999999999,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "同页热刷新握手后至首块",
+    "unit": "ms",
+    "baseline": {
+      "median": 65.39999999999998,
+      "min": 60.30000000000001,
+      "max": 65.50000000000003,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 9.5,
+      "min": 6.700000000000017,
+      "max": 19.099999999999994,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "同页热刷新首块至可读",
+    "unit": "ms",
+    "baseline": {
+      "median": 71.89999999999998,
+      "min": 64.30000000000001,
+      "max": 85,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 94.30000000000001,
+      "min": 51.599999999999994,
+      "max": 115,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "静止恢复",
+    "unit": "ms",
+    "baseline": {
+      "median": 181,
+      "min": 163,
+      "max": 208,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 154,
+      "min": 153,
+      "max": 159,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "静止恢复",
+    "unit": "B",
+    "baseline": {
+      "median": 75265,
+      "min": 75265,
+      "max": 75265,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 13082,
+      "min": 13082,
+      "max": 13082,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "刷屏恢复",
+    "unit": "ms",
+    "baseline": {
+      "median": 164,
+      "min": 151,
+      "max": 174,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 164,
+      "min": 153,
+      "max": 170,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "刷屏恢复",
+    "unit": "B",
+    "baseline": {
+      "median": 75407,
+      "min": 75347,
+      "max": 75557,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 57118,
+      "min": 57041,
+      "max": 57156,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "空闲输入远端",
+    "unit": "ms",
+    "baseline": {
+      "median": 32,
+      "min": 31,
+      "max": 36,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 33,
+      "min": 33,
+      "max": 34,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "空闲输入可见",
+    "unit": "ms",
+    "baseline": {
+      "median": 86,
+      "min": 85,
+      "max": 87,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 87,
+      "min": 83,
+      "max": 91,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "刷屏输入远端",
+    "unit": "ms",
+    "baseline": {
+      "median": 32,
+      "min": 31,
+      "max": 34,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 36,
+      "min": 36,
+      "max": 53,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "刷屏输入可见",
+    "unit": "ms",
+    "baseline": {
+      "median": 86,
+      "min": 76,
+      "max": 90,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 85,
+      "min": 82,
+      "max": 106,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "刷屏 Ctrl-C远端",
+    "unit": "ms",
+    "baseline": {
+      "median": 38,
+      "min": 36,
+      "max": 70,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 34,
+      "min": 33,
+      "max": 34,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "刷屏 Ctrl-C可见",
+    "unit": "ms",
+    "baseline": {
+      "median": 91,
+      "min": 90,
+      "max": 118,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 91,
+      "min": 79,
+      "max": 92,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "满载输入远端",
+    "unit": "ms",
+    "baseline": {
+      "median": 32,
+      "min": 32,
+      "max": 33,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 33,
+      "min": 33,
+      "max": 38,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "满载输入可见",
+    "unit": "ms",
+    "baseline": {
+      "median": 77.5,
+      "min": 77,
+      "max": 78,
+      "n": 2,
+      "missing": 1
+    },
+    "candidate": {
+      "median": 84,
+      "min": 80,
+      "max": 89,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "满载 Ctrl-C远端",
+    "unit": "ms",
+    "baseline": {
+      "median": 37,
+      "min": 31,
+      "max": 38,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 37,
+      "min": 32,
+      "max": 38,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "满载 Ctrl-C可见",
+    "unit": "ms",
+    "baseline": {
+      "median": 84,
+      "min": 80,
+      "max": 87,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 87,
+      "min": 76,
+      "max": 88,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "TCP 保留",
+    "unit": "ms",
+    "baseline": {
+      "median": 36,
+      "min": 34,
+      "max": 38,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 41,
+      "min": 33,
+      "max": 43,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "TCP 保留",
+    "unit": "B",
+    "baseline": {
+      "median": 12,
+      "min": 12,
+      "max": 12,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 12,
+      "min": 12,
+      "max": 12,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "断线重连",
+    "unit": "ms",
+    "baseline": {
+      "median": 651,
+      "min": 651,
+      "max": 656,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 653,
+      "min": 649,
+      "max": 680,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "断线重连",
+    "unit": "B",
+    "baseline": {
+      "median": 561,
+      "min": 538,
+      "max": 561,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 576,
+      "min": 576,
+      "max": 576,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P0",
+    "action": "满载探针至停止的下行",
+    "unit": "B",
+    "baseline": {
+      "median": 15896,
+      "min": 15854,
+      "max": 17034,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 16708,
+      "min": 15811,
+      "max": 16796,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "首次打开",
+    "unit": "ms",
+    "baseline": {
+      "median": 3914,
+      "min": 3912,
+      "max": 3931,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 3219,
+      "min": 3192,
+      "max": 3246,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "首次打开",
+    "unit": "B",
+    "baseline": {
+      "median": 75432,
+      "min": 75432,
+      "max": 75432,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 77524,
+      "min": 77524,
+      "max": 77524,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "首次打开至可读",
+    "unit": "ms",
+    "baseline": {
+      "median": 3529,
+      "min": 3526,
+      "max": 3563,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 2851,
+      "min": 2807,
+      "max": 2860,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "首次打开文档",
+    "unit": "B",
+    "baseline": {
+      "median": 235035,
+      "min": 235035,
+      "max": 235035,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 183123,
+      "min": 183123,
+      "max": 183123,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "首次打开文档",
+    "unit": "ms",
+    "baseline": {
+      "median": 1745.9,
+      "min": 1745,
+      "max": 1746.3,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 1338.6,
+      "min": 1336.9,
+      "max": 1339.5,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "首次打开握手",
+    "unit": "ms",
+    "baseline": {
+      "median": 319.2999999999997,
+      "min": 316.10000000000036,
+      "max": 322.5,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 325.7000000000003,
+      "min": 319.4000000000001,
+      "max": 327.3000000000002,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "首次打开握手后至首块",
+    "unit": "ms",
+    "baseline": {
+      "median": 401.5,
+      "min": 398.1999999999998,
+      "max": 403.3000000000002,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 93.69999999999982,
+      "min": 90.19999999999982,
+      "max": 95.79999999999973,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "首次打开首块至可读",
+    "unit": "ms",
+    "baseline": {
+      "median": 526,
+      "min": 521,
+      "max": 529.5999999999999,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 532.9000000000001,
+      "min": 527.5,
+      "max": 536,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "同页热刷新",
+    "unit": "ms",
+    "baseline": {
+      "median": 2036,
+      "min": 2000,
+      "max": 2064,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 1699,
+      "min": 1696,
+      "max": 1748,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "同页热刷新",
+    "unit": "B",
+    "baseline": {
+      "median": 75370,
+      "min": 75370,
+      "max": 75370,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 77426,
+      "min": 77426,
+      "max": 77426,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "同页热刷新至可读",
+    "unit": "ms",
+    "baseline": {
+      "median": 1671,
+      "min": 1651,
+      "max": 1695,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 1350,
+      "min": 1331,
+      "max": 1350,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "同页热刷新文档",
+    "unit": "B",
+    "baseline": {
+      "median": 300,
+      "min": 300,
+      "max": 300,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 300,
+      "min": 300,
+      "max": 300,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "同页热刷新文档",
+    "unit": "ms",
+    "baseline": {
+      "median": 3.4,
+      "min": 3.2,
+      "max": 4.8,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 6.8,
+      "min": 5.3,
+      "max": 10.4,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "同页热刷新握手",
+    "unit": "ms",
+    "baseline": {
+      "median": 317.9,
+      "min": 315.6,
+      "max": 328.9,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 322.29999999999995,
+      "min": 322,
+      "max": 325.30000000000007,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "同页热刷新握手后至首块",
+    "unit": "ms",
+    "baseline": {
+      "median": 413.80000000000007,
+      "min": 407.10000000000014,
+      "max": 420.60000000000014,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 96.60000000000002,
+      "min": 92.79999999999995,
+      "max": 102.09999999999991,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "同页热刷新首块至可读",
+    "unit": "ms",
+    "baseline": {
+      "median": 523.5999999999999,
+      "min": 519.0999999999999,
+      "max": 529.0999999999999,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 533.2,
+      "min": 525.2,
+      "max": 536.1,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "静止恢复",
+    "unit": "ms",
+    "baseline": {
+      "median": 1257,
+      "min": 1249,
+      "max": 1262,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 767,
+      "min": 766,
+      "max": 773,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "静止恢复",
+    "unit": "B",
+    "baseline": {
+      "median": 75265,
+      "min": 75265,
+      "max": 75265,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 13082,
+      "min": 13082,
+      "max": 13082,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "刷屏恢复",
+    "unit": "ms",
+    "baseline": {
+      "median": 1240,
+      "min": 1237,
+      "max": 1272,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 1097,
+      "min": 1088,
+      "max": 1124,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "刷屏恢复",
+    "unit": "B",
+    "baseline": {
+      "median": 79086,
+      "min": 78892,
+      "max": 79130,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 56750,
+      "min": 56438,
+      "max": 61331,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "空闲输入远端",
+    "unit": "ms",
+    "baseline": {
+      "median": 157,
+      "min": 156,
+      "max": 161,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 158,
+      "min": 157,
+      "max": 158,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "空闲输入可见",
+    "unit": "ms",
+    "baseline": {
+      "median": 340,
+      "min": 337,
+      "max": 341,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 337,
+      "min": 335,
+      "max": 343,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "刷屏输入远端",
+    "unit": "ms",
+    "baseline": {
+      "median": 165,
+      "min": 157,
+      "max": 174,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 160,
+      "min": 159,
+      "max": 163,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "刷屏输入可见",
+    "unit": "ms",
+    "baseline": {
+      "median": 341,
+      "min": 326,
+      "max": 362,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 335,
+      "min": 332,
+      "max": 340,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "刷屏 Ctrl-C远端",
+    "unit": "ms",
+    "baseline": {
+      "median": 162,
+      "min": 157,
+      "max": 162,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 161,
+      "min": 161,
+      "max": 165,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "刷屏 Ctrl-C可见",
+    "unit": "ms",
+    "baseline": {
+      "median": 336,
+      "min": 329,
+      "max": 337,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 340,
+      "min": 339,
+      "max": 348,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "满载输入远端",
+    "unit": "ms",
+    "baseline": {
+      "median": 158,
+      "min": 158,
+      "max": 159,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 158,
+      "min": 157,
+      "max": 159,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "满载输入可见",
+    "unit": "ms",
+    "baseline": {
+      "median": 343,
+      "min": 342,
+      "max": 344,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 342,
+      "min": 342,
+      "max": 342,
+      "n": 1,
+      "missing": 2
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "满载 Ctrl-C远端",
+    "unit": "ms",
+    "baseline": {
+      "median": 173,
+      "min": 158,
+      "max": 175,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 168,
+      "min": 161,
+      "max": 168,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "满载 Ctrl-C可见",
+    "unit": "ms",
+    "baseline": {
+      "median": 351,
+      "min": 329,
+      "max": 351,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 353,
+      "min": 334,
+      "max": 354,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "TCP 保留",
+    "unit": "ms",
+    "baseline": {
+      "median": 34,
+      "min": 27,
+      "max": 34,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 38,
+      "min": 38,
+      "max": 39,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "TCP 保留",
+    "unit": "B",
+    "baseline": {
+      "median": 12,
+      "min": 12,
+      "max": 12,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 12,
+      "min": 12,
+      "max": 12,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "断线重连",
+    "unit": "ms",
+    "baseline": {
+      "median": 1154,
+      "min": 1153,
+      "max": 1155,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 1157,
+      "min": 1151,
+      "max": 1158,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "断线重连",
+    "unit": "B",
+    "baseline": {
+      "median": 538,
+      "min": 538,
+      "max": 538,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 576,
+      "min": 576,
+      "max": 576,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P1",
+    "action": "满载探针至停止的下行",
+    "unit": "B",
+    "baseline": {
+      "median": 41077,
+      "min": 37157,
+      "max": 41499,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 39907,
+      "min": 38067,
+      "max": 39908,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "首次打开",
+    "unit": "ms",
+    "baseline": {
+      "median": 13273,
+      "min": 13263,
+      "max": 13304,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 10886,
+      "min": 10882,
+      "max": 10907,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "首次打开",
+    "unit": "B",
+    "baseline": {
+      "median": 75432,
+      "min": 75432,
+      "max": 75432,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 77524,
+      "min": 77524,
+      "max": 77524,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "首次打开至可读",
+    "unit": "ms",
+    "baseline": {
+      "median": 12388,
+      "min": 12376,
+      "max": 12389,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 10001,
+      "min": 9996,
+      "max": 10021,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "首次打开文档",
+    "unit": "B",
+    "baseline": {
+      "median": 235035,
+      "min": 235035,
+      "max": 235035,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 183123,
+      "min": 183123,
+      "max": 183123,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "首次打开文档",
+    "unit": "ms",
+    "baseline": {
+      "median": 7296.9,
+      "min": 7290.9,
+      "max": 7302.2,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 5662.5,
+      "min": 5658.6,
+      "max": 5666.3,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "首次打开握手",
+    "unit": "ms",
+    "baseline": {
+      "median": 836,
+      "min": 833.3000000000011,
+      "max": 836.7999999999993,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 836.1999999999998,
+      "min": 834.8000000000002,
+      "max": 837.1999999999998,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "首次打开握手后至首块",
+    "unit": "ms",
+    "baseline": {
+      "median": 1167.7999999999993,
+      "min": 1167.7000000000007,
+      "max": 1168.7000000000007,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 369.6999999999998,
+      "min": 368.10000000000036,
+      "max": 407.1999999999998,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "首次打开首块至可读",
+    "unit": "ms",
+    "baseline": {
+      "median": 2027.2999999999993,
+      "min": 2023.2999999999993,
+      "max": 2031.1000000000004,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 2076.8999999999996,
+      "min": 2038.5,
+      "max": 2087.6000000000004,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "同页热刷新",
+    "unit": "ms",
+    "baseline": {
+      "median": 5799,
+      "min": 5787,
+      "max": 5840,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 5053,
+      "min": 5048,
+      "max": 5055,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "同页热刷新",
+    "unit": "B",
+    "baseline": {
+      "median": 75370,
+      "min": 75370,
+      "max": 75370,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 77426,
+      "min": 77426,
+      "max": 77426,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "同页热刷新至可读",
+    "unit": "ms",
+    "baseline": {
+      "median": 4938,
+      "min": 4933,
+      "max": 4990,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 4188,
+      "min": 4187,
+      "max": 4188,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "同页热刷新文档",
+    "unit": "B",
+    "baseline": {
+      "median": 300,
+      "min": 300,
+      "max": 300,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 300,
+      "min": 300,
+      "max": 300,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "同页热刷新文档",
+    "unit": "ms",
+    "baseline": {
+      "median": 6.5,
+      "min": 5.3,
+      "max": 26,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 4.9,
+      "min": 4.6,
+      "max": 6.9,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "同页热刷新握手",
+    "unit": "ms",
+    "baseline": {
+      "median": 834.2,
+      "min": 833.3000000000001,
+      "max": 836.9,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 836.8999999999999,
+      "min": 832.5,
+      "max": 837.8,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "同页热刷新握手后至首块",
+    "unit": "ms",
+    "baseline": {
+      "median": 1179.5000000000002,
+      "min": 1167.4,
+      "max": 1215.3999999999999,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 369.3000000000002,
+      "min": 367.39999999999986,
+      "max": 369.39999999999986,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "同页热刷新首块至可读",
+    "unit": "ms",
+    "baseline": {
+      "median": 2021.1999999999998,
+      "min": 1980.4,
+      "max": 2025.1,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 2072.1,
+      "min": 2071.8,
+      "max": 2083.3,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "静止恢复",
+    "unit": "ms",
+    "baseline": {
+      "median": 4046,
+      "min": 4044,
+      "max": 4047,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 2157,
+      "min": 2146,
+      "max": 2161,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "静止恢复",
+    "unit": "B",
+    "baseline": {
+      "median": 75265,
+      "min": 75265,
+      "max": 75265,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 13082,
+      "min": 13082,
+      "max": 13082,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "刷屏恢复",
+    "unit": "ms",
+    "baseline": {
+      "median": 4030,
+      "min": 4029,
+      "max": 4044,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 3613,
+      "min": 3609,
+      "max": 3621,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "刷屏恢复",
+    "unit": "B",
+    "baseline": {
+      "median": 76309,
+      "min": 76034,
+      "max": 76569,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 60698,
+      "min": 60470,
+      "max": 61533,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "空闲输入远端",
+    "unit": "ms",
+    "baseline": {
+      "median": 407,
+      "min": 407,
+      "max": 407,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 408,
+      "min": 407,
+      "max": 409,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "空闲输入可见",
+    "unit": "ms",
+    "baseline": {
+      "median": 839,
+      "min": 839,
+      "max": 840,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 838,
+      "min": 836,
+      "max": 839,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "刷屏输入远端",
+    "unit": "ms",
+    "baseline": {
+      "median": 408,
+      "min": 407,
+      "max": 411,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 410,
+      "min": 407,
+      "max": 412,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "刷屏输入可见",
+    "unit": "ms",
+    "baseline": {
+      "median": 832,
+      "min": 829,
+      "max": 838,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 843,
+      "min": 837,
+      "max": 848,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "刷屏 Ctrl-C远端",
+    "unit": "ms",
+    "baseline": {
+      "median": 414,
+      "min": 412,
+      "max": 432,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 408,
+      "min": 407,
+      "max": 412,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "刷屏 Ctrl-C可见",
+    "unit": "ms",
+    "baseline": {
+      "median": 839,
+      "min": 839,
+      "max": 867,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 842,
+      "min": 838,
+      "max": 843,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "满载输入远端",
+    "unit": "ms",
+    "baseline": {
+      "median": 408,
+      "min": 407,
+      "max": 409,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 412,
+      "min": 410,
+      "max": 412,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "满载输入可见",
+    "unit": "ms",
+    "baseline": {
+      "median": 5862,
+      "min": 5546,
+      "max": 5911,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 5739,
+      "min": 5578,
+      "max": 5825,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "满载 Ctrl-C远端",
+    "unit": "ms",
+    "baseline": {
+      "median": 413,
+      "min": 412,
+      "max": 417,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 410,
+      "min": 407,
+      "max": 419,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "满载 Ctrl-C可见",
+    "unit": "ms",
+    "baseline": {
+      "median": 6104,
+      "min": 5738,
+      "max": 6119,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 5959,
+      "min": 5774,
+      "max": 6027,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "TCP 保留",
+    "unit": "ms",
+    "baseline": {
+      "median": 25,
+      "min": 23,
+      "max": 39,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 30,
+      "min": 30,
+      "max": 34,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "TCP 保留",
+    "unit": "B",
+    "baseline": {
+      "median": 12,
+      "min": 12,
+      "max": 12,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 12,
+      "min": 12,
+      "max": 12,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "断线重连",
+    "unit": "ms",
+    "baseline": {
+      "median": 2185,
+      "min": 2184,
+      "max": 2187,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 2175,
+      "min": 2168,
+      "max": 2187,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "断线重连",
+    "unit": "B",
+    "baseline": {
+      "median": 538,
+      "min": 538,
+      "max": 538,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 576,
+      "min": 576,
+      "max": 576,
+      "n": 3,
+      "missing": 0
+    }
+  },
+  {
+    "profile": "P2",
+    "action": "满载探针至停止的下行",
+    "unit": "B",
+    "baseline": {
+      "median": 196912,
+      "min": 185505,
+      "max": 197835,
+      "n": 3,
+      "missing": 0
+    },
+    "candidate": {
+      "median": 192834,
+      "min": 187441,
+      "max": 194824,
+      "n": 3,
+      "missing": 0
+    }
+  }
+]

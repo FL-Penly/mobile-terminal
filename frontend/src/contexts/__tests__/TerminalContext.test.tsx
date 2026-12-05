@@ -175,6 +175,21 @@ describe('TerminalContext', () => {
     expect(sentBytes()).toContainEqual([0x30, 0x0d])
   })
 
+  it('keeps a delayed submit out of a replacement socket', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('WebSocket', MockWebSocket)
+    render(<TerminalProvider><ContextCapture /></TerminalProvider>)
+    act(() => MockWebSocket.instances[0].open())
+    getContext().registerPasteHandler(() => ({ ok: true, byteLength: 2 }))
+    const pending = getContext().submitText('ok', { submit: true })
+    act(() => getContext().reconnect())
+    const replacement = MockWebSocket.instances[MockWebSocket.instances.length - 1]
+    act(() => replacement.open())
+    await vi.advanceTimersByTimeAsync(200)
+    expect(await pending).toEqual({ ok: false, reason: 'disconnected' })
+    expect(replacement.send.mock.calls.some(([data]) => Array.from(data as Uint8Array).join() === '48,13')).toBe(false)
+  })
+
   it('does not press Enter when the paste itself failed', async () => {
     vi.stubGlobal('WebSocket', MockWebSocket)
     render(<TerminalProvider><ContextCapture /></TerminalProvider>)

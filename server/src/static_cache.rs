@@ -3,12 +3,14 @@
 use axum::http::{header, HeaderMap};
 use bytes::Bytes;
 use flate2::{write::GzEncoder, Compression};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     io::Write,
     path::{Path, PathBuf},
     sync::Arc,
 };
+use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
 
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -19,6 +21,7 @@ struct Entry {
     etag: String,
     raw: Bytes,
     gzip: Option<Bytes>,
+    brotli: Option<Bytes>,
 }
 
 #[derive(Default)]
@@ -31,6 +34,55 @@ struct Entries {
 pub(crate) struct StaticCache(Arc<Mutex<Entries>>);
 
 impl StaticCache {
+    pub(crate) async fn brotli(&self, path: &Path, etag: &str, size: u64) -> Option<Bytes> {
+        if size > MAX_FILE_BYTES || path.file_name()? != "index.html" {
+            return None;
+        }
+        self.read(path, etag, size, false).await.ok()?;
+        let mut cache = self.0.lock().await;
+        let entry = cache.files.get(path).filter(|entry| entry.etag == etag)?;
+        if let Some(encoded) = &entry.brotli {
+            return Some(encoded.clone());
+        }
+        let raw = entry.raw.clone();
+        let checksum = path.with_file_name("index.html.br.sha256");
+        let mut expected = String::new();
+        tokio::fs::File::open(checksum)
+            .await
+            .ok()?
+            .take(65)
+            .read_to_string(&mut expected)
+            .await
+            .ok()?;
+        if expected.len() != 64 {
+            return None;
+        }
+        let mut encoded = Vec::new();
+        let file = tokio::fs::File::open(path.with_file_name("index.html.br"))
+            .await
+            .ok()?;
+        file.take(raw.len() as u64 + 1)
+            .read_to_end(&mut encoded)
+            .await
+            .ok()?;
+        if encoded.is_empty() || encoded.len() >= raw.len() {
+            return None;
+        }
+        let actual = Sha256::new()
+            .chain_update(&raw)
+            .chain_update(&encoded)
+            .finalize();
+        if format!("{actual:x}") != expected {
+            return None;
+        }
+        let encoded = Bytes::from(encoded);
+        if cache.bytes + encoded.len() <= MAX_CACHE_BYTES {
+            cache.files.get_mut(path)?.brotli = Some(encoded.clone());
+            cache.bytes += encoded.len();
+        }
+        Some(encoded)
+    }
+
     pub(crate) async fn read(
         &self,
         path: &Path,
@@ -53,9 +105,9 @@ impl StaticCache {
                 });
             }
         }
-        let raw = match cache.files.get(path).filter(|entry| entry.etag == etag) {
-            Some(entry) => entry.raw.clone(),
-            None => tokio::fs::read(path).await?.into(),
+        let (raw, brotli) = match cache.files.get(path).filter(|entry| entry.etag == etag) {
+            Some(entry) => (entry.raw.clone(), entry.brotli.clone()),
+            None => (tokio::fs::read(path).await?.into(), None),
         };
         let compressed = if gzip {
             let input = raw.clone();
@@ -75,9 +127,13 @@ impl StaticCache {
             Some(bytes) => (bytes.clone(), true),
             None => (raw.clone(), false),
         };
-        let bytes = raw.len() + compressed.as_ref().map_or(0, Bytes::len);
+        let bytes = raw.len()
+            + brotli.as_ref().map_or(0, Bytes::len)
+            + compressed.as_ref().map_or(0, Bytes::len);
         if let Some(old) = cache.files.remove(path) {
-            cache.bytes -= old.raw.len() + old.gzip.as_ref().map_or(0, Bytes::len);
+            cache.bytes -= old.raw.len()
+                + old.brotli.as_ref().map_or(0, Bytes::len)
+                + old.gzip.as_ref().map_or(0, Bytes::len);
         }
         if bytes <= MAX_CACHE_BYTES {
             if cache.bytes + bytes > MAX_CACHE_BYTES || cache.files.len() >= MAX_ENTRIES {
@@ -91,6 +147,7 @@ impl StaticCache {
                     etag: etag.into(),
                     raw,
                     gzip: compressed,
+                    brotli,
                 },
             );
         }
@@ -108,10 +165,10 @@ pub(crate) fn file_etag(metadata: &std::fs::Metadata) -> String {
     format!("W/\"{:x}-{:x}\"", metadata.len(), modified)
 }
 
-// Only intercept an explicit, highest-priority gzip preference. Leave wildcard,
+// Only intercept an explicit, highest-priority encoding preference. Leave wildcard,
 // lower-quality, malformed, and unsupported negotiations to CompressionLayer.
-pub(crate) fn prefers_gzip(headers: &HeaderMap) -> bool {
-    let mut gzip = None;
+pub(crate) fn prefers_encoding(headers: &HeaderMap, encoding: &str) -> bool {
+    let mut requested = None;
     let mut highest = 0.0_f32;
     for value in headers.get_all(header::ACCEPT_ENCODING) {
         let Ok(value) = value.to_str() else {
@@ -137,15 +194,15 @@ pub(crate) fn prefers_gzip(headers: &HeaderMap) -> bool {
                 quality = parsed;
             }
             highest = highest.max(quality);
-            if name.eq_ignore_ascii_case("gzip") {
-                if gzip.is_some() {
+            if name.eq_ignore_ascii_case(encoding) {
+                if requested.is_some() {
                     return false;
                 }
-                gzip = Some(quality);
+                requested = Some(quality);
             }
         }
     }
-    gzip.is_some_and(|quality| quality > 0.0 && quality >= highest)
+    requested.is_some_and(|quality| quality > 0.0 && quality >= highest)
 }
 
 #[cfg(test)]
@@ -171,9 +228,9 @@ mod tests {
         ] {
             let mut headers = HeaderMap::new();
             headers.insert(header::ACCEPT_ENCODING, value.parse().unwrap());
-            assert_eq!(prefers_gzip(&headers), expected, "{value}");
+            assert_eq!(prefers_encoding(&headers, "gzip"), expected, "{value}");
         }
-        assert!(!prefers_gzip(&HeaderMap::new()));
+        assert!(!prefers_encoding(&HeaderMap::new(), "gzip"));
     }
 
     #[tokio::test]

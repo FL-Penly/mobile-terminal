@@ -29,6 +29,7 @@ pub enum LinkMode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Features {
     pub heartbeat: bool,
+    pub attach_cache: bool,
     pub deflate: bool,
 
     /// Echo client `ping` controls as `pong` so the client can measure the
@@ -39,6 +40,7 @@ pub struct Features {
 pub fn negotiate(requested: &[String], mode: LinkMode) -> Features {
     let has = |name| requested.iter().any(|feature| feature == name);
     Features {
+        attach_cache: mode == LinkMode::Herdr && has("attach-cache"),
         heartbeat: mode == LinkMode::Herdr && has("heartbeat"),
         deflate: has("deflate"),
 
@@ -55,6 +57,7 @@ fn control_frame(value: serde_json::Value) -> Bytes {
 pub fn hello_frame(features: &Features) -> Option<Bytes> {
     let accepted: Vec<_> = [
         ("heartbeat", features.heartbeat),
+        ("attach-cache", features.attach_cache),
         ("deflate", features.deflate),
 
         ("rtt", features.rtt),
@@ -136,6 +139,7 @@ mod tests {
                 deflate: true,
 
                 rtt: false,
+                attach_cache: false,
             }
         );
         for mode in [LinkMode::Pty, LinkMode::Herdr] {

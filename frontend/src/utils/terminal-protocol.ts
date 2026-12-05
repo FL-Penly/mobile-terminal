@@ -19,8 +19,8 @@ export type ControlMessage =
   | { type: 'closed'; reason: string; retry: boolean }
   | { type: 'pong'; id: number }
 
-export const encodeInitMessage = (cols: number, rows: number): Uint8Array => (
-  encoder.encode(JSON.stringify({ AuthToken: '', columns: cols, rows, features: FEATURES }))
+export const encodeInitMessage = (cols: number, rows: number, blocks?: string[]): Uint8Array => (
+  encoder.encode(JSON.stringify({ AuthToken: '', columns: cols, rows, ...(blocks ? { features: [...FEATURES, 'attach-cache'], blocks } : { features: FEATURES }) }))
 )
 
 export const parseControlMessage = (payload: Uint8Array): ControlMessage | null => {

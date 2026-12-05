@@ -7,8 +7,14 @@ import './styles/index.css'
 markStartup('entry')
 
 if ('serviceWorker' in navigator) {
+  let controller = navigator.serviceWorker.controller
   let refreshing = false
   navigator.serviceWorker.addEventListener('controllerchange', () => {
+    const previous = controller
+    controller = navigator.serviceWorker.controller
+    // The first claim already controls this network-loaded document. Reload
+    // only when a different worker replaces a version the page was using.
+    if (!previous || !controller || controller === previous) return
     if (!refreshing) {
       refreshing = true
       window.location.reload()

@@ -40,6 +40,7 @@ use tokio::sync::{broadcast, mpsc};
 
 use tower_http::{compression::CompressionLayer, cors::CorsLayer};
 
+mod attach_cache;
 mod herdr;
 mod pty_io;
 mod static_cache;
@@ -454,7 +455,15 @@ async fn serve_file(
         path.extension().and_then(|e| e.to_str()),
         Some("html" | "js" | "css" | "json" | "svg")
     );
-    let gzip = compressible && metadata.len() >= 256 && static_cache::prefers_gzip(headers);
+    if path.file_name().is_some_and(|name| name == "index.html")
+        && static_cache::prefers_encoding(headers, "br")
+    {
+        if let Some(contents) = cache.brotli(path, &etag, metadata.len()).await {
+            let headers = [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CONTENT_ENCODING, "br")];
+            return (headers, cache_headers, contents).into_response();
+        }
+    }
+    let gzip = compressible && metadata.len() >= 256 && static_cache::prefers_encoding(headers, "gzip");
     match cache.read(path, &etag, metadata.len(), gzip).await {
         Ok((contents, compressed)) => {
             let mime = match path.extension().and_then(|e| e.to_str()) {
@@ -490,6 +499,7 @@ async fn serve_file(
 
 #[derive(Deserialize)]
 struct WebSocketQuery {
+    size: Option<String>,
     mux: Option<String>,
     pane: Option<String>,
 }
@@ -512,8 +522,25 @@ async fn ws_handler(
                 }
             };
             let herdr_state = state.clone();
-            ws.protocols(["tty"])
-                .on_upgrade(move |socket| handle_herdr_terminal(socket, herdr_state, pane_id))
+            let size = query.size.as_deref().and_then(|size| {
+                let (cols, rows) = size.split_once('x')?;
+                let cols = cols.parse::<std::num::NonZeroU16>().ok()?.get();
+                let rows = rows.parse::<std::num::NonZeroU16>().ok()?.get();
+                Some((cols, rows))
+            });
+            let ws = if size.is_some() {
+                ws.protocols(["tty.herdr.v1", "tty"])
+            } else {
+                ws.protocols(["tty"])
+            };
+            let initial = size.filter(|_| ws.selected_protocol().is_some_and(|p| p == "tty.herdr.v1"))
+                .map(|(cols, rows)| TerminalInit {
+                    cols,
+                    rows,
+                    features: ["deflate", "rtt", "heartbeat", "attach-cache"].map(str::to_owned).to_vec(),
+                    blocks: Vec::new(),
+                });
+            ws.on_upgrade(move |socket| handle_herdr_terminal(socket, herdr_state, pane_id, initial))
         }
         Some(other) => json_error(
             "invalid_mux",
@@ -533,12 +560,18 @@ enum HerdrInput {
     Release,
 }
 
-async fn handle_herdr_terminal(socket: WebSocket, state: AppState, pane_id: String) {
+async fn handle_herdr_terminal(socket: WebSocket, state: AppState, pane_id: String, initial: Option<TerminalInit>) {
     let (mut ws_sender, mut ws_receiver) = socket.split();
 
-    let Some(init) = read_init_message(&mut ws_receiver, INIT_MESSAGE_TIMEOUT).await else {
-        tracing::warn!("No init message received for herdr pane {}", pane_id);
-        return;
+    let init = match initial {
+        Some(init) => init,
+        None => {
+            let Some(init) = read_init_message(&mut ws_receiver, INIT_MESSAGE_TIMEOUT).await else {
+                tracing::warn!("No init message received for herdr pane {}", pane_id);
+                return;
+            };
+            init
+        }
     };
     let (init_cols, init_rows) = (init.cols, init.rows);
     let features = negotiate(&init.features, LinkMode::Herdr);
@@ -657,6 +690,7 @@ async fn handle_herdr_terminal(socket: WebSocket, state: AppState, pane_id: Stri
     // Pongs bypass output gating but still queue behind earlier output, so they
     // measure the latency the user actually feels on this link.
     let (control_tx, mut control_rx) = mpsc::channel::<bytes::Bytes>(16);
+    let mut attach_cache = features.attach_cache.then(|| attach_cache::AttachCache::new(init.blocks));
     let mut sender_task = tokio::spawn(async move {
         let mut encoder = OutputEncoder::new(features.deflate);
         let mut heartbeat = delayed_interval(HEARTBEAT_INTERVAL);
@@ -680,34 +714,60 @@ async fn handle_herdr_terminal(socket: WebSocket, state: AppState, pane_id: Stri
                     continue;
                 },
             };
-            match event {
+            let closed = match event {
                 herdr::TerminalEvent::Frame { bytes } => {
-                    if emit(&mut ws_sender, &mut encoder, &bytes).await.is_err() {
+                    // Combine only chunks already queued. Limit the work per turn so
+                    // ordinary keystrokes and control frames never wait for a timer.
+                    let mut closed = None;
+                    let bytes = if bytes.len() < 16 * 1024 && !output_rx.is_empty() {
+                        let mut combined = BytesMut::from(bytes.as_ref());
+                        while combined.len() < 16 * 1024 {
+                            match output_rx.try_recv() {
+                                Ok(herdr::TerminalEvent::Frame { bytes }) => combined.extend_from_slice(&bytes),
+                                Ok(herdr::TerminalEvent::Closed(reason)) => {
+                                    closed = Some(reason);
+                                    break;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        combined.freeze()
+                    } else {
+                        bytes
+                    };
+                    if let Some(packet) = attach_cache.as_mut().and_then(|cache| cache.pack(&bytes)) {
+                        let Ok(frame) = encoder.encode(&packet) else { break };
+                        let mut packed = BytesMut::from(frame.as_ref());
+                        packed[0] = if features.deflate { b'6' } else { b'7' };
+                        if ws_sender.send(Message::Binary(packed.freeze())).await.is_err() { break; }
+                    } else if emit(&mut ws_sender, &mut encoder, &bytes).await.is_err() {
                         break;
                     }
+                    closed
                 }
-                herdr::TerminalEvent::Closed(reason) => {
-                    let mut frame = BytesMut::with_capacity(reason.len() + 32);
-                    frame.put_u8(0x30);
-                    frame.extend_from_slice(
-                        format!("\r\n[Herdr] Connection closed: {}\r\n", reason).as_bytes(),
-                    );
+                herdr::TerminalEvent::Closed(reason) => Some(reason),
+            };
+            if let Some(reason) = closed {
+                let mut frame = BytesMut::with_capacity(reason.len() + 32);
+                frame.put_u8(0x30);
+                frame.extend_from_slice(
+                    format!("\r\n[Herdr] Connection closed: {}\r\n", reason).as_bytes(),
+                );
 
-                    if ws_sender
-                        .send(Message::Binary(frame.freeze()))
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                    let _ = ws_sender
-                        .send(Message::Close(Some(CloseFrame {
-                            code: close_code::NORMAL,
-                            reason: reason.chars().take(120).collect::<String>().into(),
-                        })))
-                        .await;
+                if ws_sender
+                    .send(Message::Binary(frame.freeze()))
+                    .await
+                    .is_err()
+                {
                     break;
                 }
+                let _ = ws_sender
+                    .send(Message::Close(Some(CloseFrame {
+                        code: close_code::NORMAL,
+                        reason: reason.chars().take(120).collect::<String>().into(),
+                    })))
+                    .await;
+                break;
             }
         }
     });
@@ -1213,6 +1273,7 @@ struct TerminalInit {
     cols: u16,
     rows: u16,
     features: Vec<String>,
+    blocks: Vec<String>,
 }
 
 async fn read_init_message<S>(stream: &mut S, timeout: Duration) -> Option<TerminalInit>
@@ -1236,12 +1297,14 @@ fn parse_init_message(msg: Message) -> TerminalInit {
             cols: init.columns.max(1) as u16,
             rows: init.rows.max(1) as u16,
             features: init.features,
+            blocks: init.blocks,
         };
     }
     TerminalInit {
         cols: 80,
         rows: 24,
         features: Vec::new(),
+        blocks: Vec::new(),
     }
 }
 
@@ -1377,6 +1440,8 @@ struct InitMessage {
     rows: u32,
     #[serde(default)]
     features: Vec<String>,
+    #[serde(default)]
+    blocks: Vec<String>,
 }
 
 #[derive(Deserialize)]

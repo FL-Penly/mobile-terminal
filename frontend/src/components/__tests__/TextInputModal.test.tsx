@@ -95,6 +95,28 @@ describe('TextInputModal reliable send', () => {
     expect(sessionStorage.getItem('ttyd_text_input_draft')).toBeNull()
   })
 
+  it('retains edits made while the previous text awaits acknowledgement', async () => {
+    let acknowledge: (result: InputSendResult) => void = () => undefined
+    const { onClose } = renderModal(() => new Promise(resolve => { acknowledge = resolve }))
+    const textarea = screen.getByPlaceholderText('Type or paste text...')
+    fireEvent.change(textarea, { target: { value: 'first' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    fireEvent.change(textarea, { target: { value: '下一条草稿' } })
+    acknowledge({ ok: true, byteLength: 5 })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled())
+    expect(sessionStorage.getItem('ttyd_text_input_draft')).toBe('下一条草稿')
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('does not submit the composing IME text on Ctrl-Enter', () => {
+    const send = vi.fn(() => ({ ok: true as const, byteLength: 3 }))
+    renderModal(send)
+    const textarea = screen.getByPlaceholderText('Type or paste text...')
+    fireEvent.change(textarea, { target: { value: '拼' } })
+    fireEvent.keyDown(textarea, { key: 'Enter', ctrlKey: true, isComposing: true })
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it('places the caret after appended preset text', async () => {
     const presetText = 'P3 测试补充信息\nTEST_HINTS = '
     render(

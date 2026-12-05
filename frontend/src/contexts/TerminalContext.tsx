@@ -4,6 +4,7 @@ import {
   STABLE_CONNECTION_MS, encodeInitMessage, parseControlMessage, reconnectDelay, connectTimeout,
   encodePingMessage, RTT_PROBE_INTERVAL_MS, type ControlMessage,
 } from '../utils/terminal-protocol'
+import { AttachCache } from '../utils/attach-cache'
 import type { EncodedKey, TerminalKeystroke } from '../utils/terminal-keys'
 import { findHerdrFallbackPane, isMissingHerdrPaneReason } from '../utils/terminal-api'
 import { markStartup } from '../utils/startup-timing'
@@ -146,6 +147,7 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [disconnectReason, setDisconnectReason] = useState<string | null>(null)
   const clientTtyRef = useRef<string | null>(null)
   
+  const hasMeasuredSize = useRef(false)
   const dimensionsRef = useRef({ cols: 80, rows: 24 })
 
   const earlyOutputRef = useRef<Uint8Array[]>([])
@@ -266,6 +268,7 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return generation
   }, [])
 
+  const previousAttach = useRef<{ pane: string; cache: AttachCache } | null>(null)
   const connectRef = useRef<(nextTarget: TerminalTarget, generation: number, reconnecting: boolean) => void>(() => undefined)
   const switchTerminalRef = useRef<(mux: TerminalMux, paneId?: string) => void>(() => undefined)
 
@@ -286,16 +289,22 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const wsParams = nextTarget.mux === 'herdr'
       ? `?mux=herdr&pane=${encodeURIComponent(nextTarget.paneId ?? '')}`
       : ''
-    const wsUrl = `${protocol}//${host}${path}/ws${wsParams}`
+    const previous = previousAttach.current?.pane === nextTarget.paneId ? [...previousAttach.current.cache.blocks] : []
+    const retained = nextTarget.mux === 'herdr' ? new AttachCache() : null
+    const initial = retained && previous.length === 0 && hasMeasuredSize.current ? dimensionsRef.current : null
+    const sizeQuery = initial ? `&size=${initial.cols}x${initial.rows}` : ''
+    const wsUrl = `${protocol}//${host}${path}/ws${wsParams}${sizeQuery}`
 
     const attemptStartedAt = Date.now()
     let opened = false
     let receivedOutput = false
     markStartup('ws-start')
-    const ws = new WebSocket(wsUrl, ['tty'])
+    const ws = new WebSocket(wsUrl, initial ? ['tty.herdr.v1', 'tty'] : ['tty'])
     ws.binaryType = 'arraybuffer'
     wsRef.current = ws
 
+    let cacheAccepted = false
+    let packed = false
     let inflater: ReturnType<typeof createOutputInflater> | null = null
     let livenessTimer: number | null = null
     let probeTimer: number | null = null
@@ -360,7 +369,13 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setClientTty(null)
       const { cols, rows } = dimensionsRef.current
       try {
-        ws.send(encodeInitMessage(cols, rows))
+        if (ws.protocol === 'tty.herdr.v1' && initial) {
+          if (cols !== initial.cols || rows !== initial.rows) {
+            ws.send(encoder.encode('1' + JSON.stringify({ columns: cols, rows })))
+          }
+        } else {
+          ws.send(encodeInitMessage(cols, rows, retained ? previous.map(([key]) => key) : undefined))
+        }
       } catch (error) {
         console.error('[Terminal] Initialization failed:', error)
         scheduleReconnect('Connection initialization failed')
@@ -377,11 +392,12 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
 
     const handleOutputChunk = (payload: Uint8Array) => {
+      if (packed && retained) payload = retained.unpack(payload, previous)
       if (!receivedOutput && payload.length > 0) {
         receivedOutput = true
         markStartup('first-output')
       }
-      if (!clientTtyRef.current) {
+      if (nextTarget.mux === 'tmux' && !clientTtyRef.current) {
         const text = new TextDecoder().decode(payload)
         const match = text.match(/\]7337;(\/dev\/[A-Za-z0-9/]+)/)
         if (match) {
@@ -408,6 +424,9 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (command === CONTROL_PREFIX) {
         const control = parseControlMessage(data.subarray(1))
         if (control?.type === 'hello') {
+          cacheAccepted = Boolean(retained && control.features.includes('attach-cache'))
+          previousAttach.current = cacheAccepted && retained && nextTarget.paneId
+            ? { pane: nextTarget.paneId, cache: retained } : null
           if (control.features.includes('deflate') && inflater === null) {
             inflater = createOutputInflater(handleOutputChunk)
           }
@@ -447,6 +466,14 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             setDisconnectReason(control.reason)
           }
         }
+      } else if ((command === 0x36 || command === 0x37) && cacheAccepted && retained) {
+        packed = true
+        try {
+          if (command === 0x37) handleOutputChunk(data.subarray(1))
+          else if (inflater) inflater.push(data.subarray(1))
+          else throw Error('Compressed attach frame without negotiation')
+        } catch { scheduleReconnect('Invalid attach block') }
+        finally { packed = false }
       } else if (command === OUTPUT_PREFIX) {
         handleOutputChunk(data.subarray(1))
       } else if (command === DEFLATE_OUTPUT_PREFIX && inflater) {
@@ -668,6 +695,8 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [])
 
   const submitText = useCallback(async (text: string, options: SubmitTextOptions = {}): Promise<InputSendResult> => {
+    if (pendingTargetRef.current) return { ok: false, reason: 'disconnected' }
+    const generation = connectionGenerationRef.current
     const currentTarget = targetRef.current
     const submit = options.submit === true
     if (currentTarget.mux !== 'herdr' || (!submit && !/\r|\n/.test(text))) {
@@ -675,6 +704,7 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (!result.ok || !submit) return result
       // Let the program finish reading the bracketed paste before Enter arrives.
       await new Promise(resolve => window.setTimeout(resolve, SUBMIT_DELAY_MS))
+      if (generation !== connectionGenerationRef.current) return { ok: false, reason: 'disconnected' }
       const enter = sendInput('\r')
       return enter.ok ? result : enter
     }
@@ -771,6 +801,7 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [])
 
   const resize = useCallback((cols: number, rows: number) => {
+    hasMeasuredSize.current = true
     dimensionsRef.current = { cols, rows }
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       const resizeMsg = JSON.stringify({ AuthToken: '', columns: cols, rows: rows })

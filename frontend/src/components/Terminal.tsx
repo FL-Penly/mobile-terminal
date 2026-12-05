@@ -41,7 +41,7 @@ export const Terminal = () => {
   const [showZoom, setShowZoom] = useState(false)
   const zoomTimerRef = useRef<number | null>(null)
   const zerolagRef = useRef<ZerolagInputAddon | null>(null)
-  const zerolagEnabledRef = useRef(localStorage.getItem('terminal_predictive_echo') !== 'off')
+  const zerolagEnabledRef = useRef(localStorage.getItem('terminal_predictive_echo') === 'on')
   const sendInputRef = useRef(sendInput)
   const pasteResultCaptureRef = useRef<PasteResultCapture['current']>(null)
   const mouseStateRef = useRef({ mouseTracking: false, sgrMode: false })
@@ -451,7 +451,8 @@ export const Terminal = () => {
       }
     )
 
-    // Initial fit
+    // Expose the measured size before the Herdr WebSocket upgrade.
+    handleResize()
     const initialFitTimer = setTimeout(() => {
       fitAddon.fit()
       const { cols, rows } = term

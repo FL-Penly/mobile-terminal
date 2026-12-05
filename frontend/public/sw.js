@@ -30,28 +30,46 @@ self.addEventListener('fetch', (event) => {
   if (event.request.mode === 'navigate') {
     const cacheKey = new Request(url.origin + url.pathname)
     const cachePromise = caches.open(CACHE_NAME).catch(() => null)
-    const findCached = async () => {
+    const exactPage = cachePromise.then(cache => cache?.match(cacheKey)).catch(() => undefined)
+    const cachedPage = exactPage.then(async page => {
+      if (page) return page
       const cache = await cachePromise
-      if (!cache) return undefined
-      return await cache.match(cacheKey).catch(() => undefined)
-        || await cache.match('/').catch(() => undefined)
+      return cache?.match('/').catch(() => undefined)
+    })
+    // Validators belong to their resource. An offline fallback for another
+    // pathname cannot validate the requested document.
+    const validate = async () => {
+      let lookupTimer
+      const cached = await Promise.race([
+        exactPage,
+        new Promise(resolve => { lookupTimer = setTimeout(resolve, 25) }),
+      ]).finally(() => clearTimeout(lookupTimer))
+      const etag = cached?.headers.get('etag')
+      if (etag) {
+        const headers = new Headers(event.request.headers)
+        headers.set('If-None-Match', etag)
+        const response = await fetch(event.request, { cache: 'no-store', headers })
+        if (response.status === 304) return { response: cached, unchanged: true }
+        return { response, unchanged: false }
+      }
+      return { response: await fetch(event.request, { cache: 'no-cache' }), unchanged: false }
     }
-    const networkPromise = fetch(event.request, { cache: 'no-cache' })
+    const networkPromise = validate()
     const updatePromise = networkPromise
-      .then(async response => {
-        if (!response.ok) return
+      .then(async ({ response, unchanged }) => {
+        if (unchanged || !response.ok) return
         const copy = response.clone()
         const cache = await cachePromise
         await cache?.put(cacheKey, copy)
       })
       .catch(() => {})
     const fresh = networkPromise
-      .then(async response => (response.ok ? response : (await findCached()) || response))
-      .catch(async () => (await findCached()) || new Response('Offline', { status: 503 }))
+      .then(async ({ response }) => (response.ok ? response : (await cachedPage) || response))
+      .catch(async () => (await cachedPage) || new Response('Offline', { status: 503 }))
     let timer
     const slowNetworkFallback = new Promise(resolve => {
       timer = setTimeout(() => {
-        void findCached().then(cached => { if (cached) resolve(cached) })
+        void cachedPage.then(cached => { if (cached) resolve(cached) })
       }, NAVIGATION_FALLBACK_MS)
     })
     const responsePromise = Promise.race([fresh, slowNetworkFallback])
