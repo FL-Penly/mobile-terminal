@@ -249,10 +249,10 @@ describe('TmuxSidebar', () => {
     await openHerdr(user)
     const firstPane = await screen.findByText('Fix the sidebar')
     await user.click(firstPane)
-    fireEvent.click(screen.getByText('logs'))
+    fireEvent.click(screen.getByText('tail -f'))
 
     expect(firstPane.closest('button')).not.toBeDisabled()
-    expect(screen.getByText('logs').closest('button')).toHaveAttribute('aria-busy', 'true')
+    expect(screen.getByText('tail -f').closest('button')).toHaveAttribute('aria-busy', 'true')
     expect(switchTerminal).toHaveBeenNthCalledWith(1, 'herdr', 't18')
     expect(switchTerminal).toHaveBeenNthCalledWith(2, 'herdr', 't19')
     expect(fetchMock.mock.calls.filter(([input]) => String(input).startsWith('/api/herdr/focus')).length).toBe(0)

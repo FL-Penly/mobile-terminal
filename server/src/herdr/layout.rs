@@ -20,6 +20,48 @@ fn leaves<'a>(n: &'a Value, out: &mut Vec<&'a Value>) {
         leaves(c, out)
     }
 }
+/// Keep the split topology, including anonymous slots for unavailable terminals and mods.
+fn split_layout(node: &Value, live: &HashMap<&str, &Value>) -> Value {
+    if let Some(address) = node["content"]["terminal"].as_str() {
+        return if live.contains_key(address) {
+            json!(address)
+        } else {
+            Value::Null
+        };
+    }
+    let axis = label(node, "type");
+    if !matches!(axis, "row" | "column") {
+        return Value::Null;
+    }
+    let visible: Vec<_> = rows(&node["children"])
+        .filter(|child| child["hidden"] != true)
+        .collect();
+    if visible.len() == 1 {
+        return split_layout(visible[0], live);
+    }
+    let children: Vec<_> = visible
+        .iter()
+        .map(|child| split_layout(child, live))
+        .collect();
+    let mut split = json!({ "axis": axis, "children": children });
+    // Pixel-sized blocks need the desktop viewport. Leave those splits schematic.
+    if visible.iter().all(|child| child["size"]["px"].is_null())
+        && visible
+            .iter()
+            .any(|child| child["size"]["weight"].is_number())
+    {
+        split["weights"] = json!(visible
+            .iter()
+            .map(|child| {
+                child["size"]["weight"]
+                    .as_f64()
+                    .filter(|w| *w > 0.0)
+                    .unwrap_or(1.0)
+            })
+            .collect::<Vec<_>>());
+    }
+    split
+}
 pub fn agent_state(record: &Value) -> &'static str {
     match record["status"]["state"].as_str() {
         None => "unknown",
@@ -67,7 +109,8 @@ pub fn snapshot(layout: &Value, records: &Value) -> Value {
         for (i, tab) in rows(&space["tabs"]).enumerate() {
             let mut nodes = vec![];
             leaves(&tab["root"], &mut nodes);
-            tabs.push(json!({"tab_id":tab["id"],"workspace_id":space["id"],"label":if label(tab,"name").is_empty(){(i+1).to_string()}else{label(tab,"name").to_owned()}}));
+            let mut entry = json!({"tab_id":tab["id"],"workspace_id":space["id"],"label":if label(tab,"name").is_empty(){(i+1).to_string()}else{label(tab,"name").to_owned()}});
+            let start = panes.len();
             for n in nodes {
                 if let Some(rec) = live.get(label(&n["content"], "terminal")) {
                     let mut pane = pane_record(rec);
@@ -80,6 +123,10 @@ pub fn snapshot(layout: &Value, records: &Value) -> Value {
                     panes.push(pane);
                 }
             }
+            if panes.len() - start > 1 && tab["root"]["hidden"] != true {
+                entry["layout"] = split_layout(&tab["root"], &live);
+            }
+            tabs.push(entry);
         }
     }
     json!({"mux":"herdr","workspaces":workspaces,"tabs":tabs,"panes":panes,"agents":agents})

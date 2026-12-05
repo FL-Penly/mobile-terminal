@@ -12,6 +12,7 @@ import {
   type HerdrTreeTab,
   type HerdrTreeWorkspace,
 } from '../utils/herdr-sessions'
+import type { HerdrLayoutCell } from '../utils/herdr-split-layout'
 import { createPollThrottle, requestSignal } from '../utils/network-quality'
 
 const LONG_RUN_POLL_INTERVAL = 15000
@@ -32,6 +33,19 @@ const STATUS_STYLE: Record<AgentStatus, { label: string; dot: string }> = {
 const WorkspaceIcon: React.FC = () => (
   <svg className="h-3.5 w-3.5 shrink-0 text-accent-blue" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" aria-hidden="true">
     <path d="M2 3.25h4l1.5 1.5H14v7.5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" strokeLinejoin="round" />
+  </svg>
+)
+
+const PaneMap: React.FC<{ cells: HerdrLayoutCell[]; paneId: string; selected: boolean }> = ({ cells, paneId, selected }) => (
+  <svg viewBox="0 0 32 22" className="h-[19px] w-7 shrink-0 rounded-sm border border-text-muted bg-bg-primary" aria-hidden="true">
+    {cells.map((cell, index) => (
+      <rect
+        key={index}
+        x={cell.x} y={cell.y} width={cell.width} height={cell.height}
+        stroke="var(--bg-primary)" strokeWidth="1"
+        fill={cell.paneId === paneId ? (selected ? 'var(--accent-purple)' : 'var(--text-primary)') : 'var(--border-subtle)'}
+      />
+    ))}
   </svg>
 )
 
@@ -139,6 +153,8 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
   onChanged,
 }) => {
   const [folded, setFolded] = useState<Set<string>>(readFolded)
+  const [foldedTabs, setFoldedTabs] = useState<Set<string>>(() => new Set())
+  const [terminalDetails, setTerminalDetails] = useState<Record<string, boolean>>({})
   const [terminalsOpen, setTerminalsOpen] = useState(() => localStorage.getItem(TERMINALS_OPEN_KEY) === '1')
   const [menu, setMenu] = useState<{ target: MenuTarget; x: number; y: number } | null>(null)
   const [closing, setClosing] = useState<{ kind: 'pane' | 'workspace'; id: string; title: string; paneCount?: number } | null>(null)
@@ -376,7 +392,7 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
   const dropMark = (id?: string) => !id || drop?.id !== id ? '' : drop.after ? 'shadow-[inset_0_-2px_0_var(--accent-purple)]' : 'shadow-[inset_0_2px_0_var(--accent-purple)]'
 
   const matchesPane = (pane: HerdrTreePane, tab: HerdrTreeTab) => [
-    pane.title, pane.agent, pane.agentName, pane.paneId, pane.cwd, tab.customName,
+    pane.title, pane.agent, pane.agentName, pane.paneId, pane.cwd, tab.customName, tab.cells?.find(cell => cell.paneId === pane.paneId)?.position,
   ].some(value => value?.toLocaleLowerCase().includes(query))
 
   const visible = tree.flatMap(workspace => {
@@ -396,7 +412,7 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
     saveFolded(next)
   }
 
-  const renderPane = (pane: HerdrTreePane, tab: HerdrTreeTab, workspace: HerdrTreeWorkspace, under: boolean) => {
+  const renderPane = (pane: HerdrTreePane, tab: HerdrTreeTab, workspace: HerdrTreeWorkspace, head: boolean) => {
     const selected = pane.paneId === selectedPaneId
     const status = STATUS_STYLE[pane.status]
     const longRun = longRuns[pane.paneId]
@@ -405,9 +421,12 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
       ? `上下文到 ${windowLabel} tokens 才自动压缩（long run）`
       : `上下文窗口 ${windowLabel} tokens`
     const background = pane.backgroundTasks
-    const title = !under && tab.customName ? tab.customName : pane.title
-    const target: MenuTarget = { kind: 'pane', pane, tab, head: !under, workspace }
-    const draggable = !query && !under && Boolean(tab.tabId)
+    const title = tab.under.length === 0 && tab.customName ? tab.customName : pane.title
+    const cell = tab.cells?.find(candidate => candidate.paneId === pane.paneId)
+    const position = cell?.position
+    const showMap = Boolean(position) && tab.under.length > 0
+    const target: MenuTarget = { kind: 'pane', pane, tab, head, workspace }
+    const draggable = !query && tab.under.length === 0 && Boolean(tab.tabId)
     const subtitle = [
       pane.agent,
       pane.agentName && pane.agentName !== pane.agent ? `@${pane.agentName}` : undefined,
@@ -433,11 +452,14 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
           title={[title, title !== pane.title ? pane.title : undefined, pane.cwd, pane.agent ? status.label : undefined].filter(Boolean).join('\n')}
           className="flex min-h-8 min-w-0 flex-1 select-none items-center gap-2 rounded-lg px-2 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-purple [@media(pointer:coarse)]:min-h-11 [-webkit-touch-callout:none]"
         >
-          <span className="flex w-4 shrink-0 justify-center">
-            {pane.agent
-              ? <span className={`h-2 w-2 rounded-full ${status.dot}`} role="img" aria-label={status.label} title={status.label} />
-              : <span className="font-mono text-[10px] text-text-muted" aria-hidden="true">&gt;_</span>}
-          </span>
+          {showMap && tab.cells && <PaneMap cells={tab.cells} paneId={pane.paneId} selected={selected} />}
+          {(!showMap || pane.agent) && (
+            <span className={showMap ? 'flex shrink-0 justify-center' : 'flex w-4 shrink-0 justify-center'}>
+              {pane.agent
+                ? <span className={`h-2 w-2 rounded-full ${status.dot}`} role="img" aria-label={status.label} title={status.label} />
+                : <span className="font-mono text-[10px] text-text-muted" aria-hidden="true">&gt;_</span>}
+            </span>
+          )}
           <span className="min-w-0 flex-1">
             <span className={`block truncate text-sm ${selected ? 'font-medium text-accent-purple' : 'text-text-primary'}`}>{title}</span>
             {(subtitle || windowLabel || pane.goal || background) && (
@@ -462,6 +484,7 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
               </span>
             )}
           </span>
+          {showMap && <span title={position} className="max-w-[40%] shrink-0 truncate text-[10px] text-text-secondary">{position}</span>}
         </button>
         <button
           type="button"
@@ -474,21 +497,43 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
     )
   }
 
-  const renderTabs = (workspace: HerdrTreeWorkspace) => workspace.tabs.map(tab => (
-    <div
-      key={tab.tabId ?? tab.head.paneId}
-      data-tab-id={tab.tabId}
-      {...(tab.tabId ? dropZone('tab', tab.tabId, workspace.workspaceId) : {})}
-      className={`space-y-0.5 rounded-lg ${dropMark(tab.tabId)}`}
-    >
-      {renderPane(tab.head, tab, workspace, false)}
-      {tab.under.length > 0 && (
-        <div className="ml-4 space-y-0.5 border-l border-border-subtle pl-2">
-          {tab.under.map(pane => renderPane(pane, tab, workspace, true))}
-        </div>
-      )}
-    </div>
-  ))
+  const renderTabs = (workspace: HerdrTreeWorkspace) => workspace.tabs.map(tab => {
+    const key = tab.tabId ?? tab.head.paneId
+    const split = tab.under.length > 0
+    const open = !foldedTabs.has(key) || Boolean(query)
+    const panes = tabPanes(tab)
+    const current = panes.some(pane => pane.paneId === selectedPaneId)
+    return (
+      <div key={key} data-tab-id={tab.tabId} {...(tab.tabId ? dropZone('tab', tab.tabId, workspace.workspaceId) : {})} className={`space-y-0.5 rounded-lg ${dropMark(tab.tabId)}`}>
+        {split && (
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-disabled={Boolean(query)}
+            draggable={!query && Boolean(tab.tabId)}
+            onDragStart={event => { if (tab.tabId) startDrag(event, 'tab', tab.tabId, workspace.workspaceId) }}
+            onDragEnd={endDrag}
+            onClick={() => {
+              if (query) return
+              setFoldedTabs(previous => {
+                const next = new Set(previous)
+                if (next.has(key)) next.delete(key)
+                else next.add(key)
+                return next
+              })
+            }}
+            className="flex min-h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-text-secondary hover:bg-bg-tertiary focus-visible:outline-accent-purple [@media(pointer:coarse)]:min-h-11"
+          >
+            <span aria-hidden="true">{open ? '▾' : '▸'}</span>
+            <span className="min-w-0 truncate font-medium">{tab.customName ?? `标签页 ${tab.position}`}</span>
+            {!open && current && <span className="text-[10px] text-accent-purple">当前</span>}
+            <span className="ml-auto shrink-0 rounded border border-border-subtle px-1 text-[10px]">{panes.length} 窗格</span>
+          </button>
+        )}
+        {(!split || open) && panes.map((pane, index) => renderPane(pane, tab, workspace, index === 0))}
+      </div>
+    )
+  })
 
   const headActions = (workspace: HerdrTreeWorkspace, siblings: HerdrTreeWorkspace[]) => workspace.workspaceId && (
     <>
@@ -515,7 +560,9 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
     const open = !folded.has(workspace.workspaceId) || Boolean(query)
     const selectedTab = workspace.tabs.find(tab => tabPanes(tab).some(pane => pane.paneId === selectedPaneId))
     const selectedPane = selectedTab && tabPanes(selectedTab).find(pane => pane.paneId === selectedPaneId)
-    const selectedTitle = selectedTab?.customName ?? selectedPane?.title
+    const selectedTitle = selectedTab && selectedTab.under.length > 0 && selectedPane
+      ? [selectedTab.customName, selectedPane.title].filter(Boolean).join(' · ')
+      : selectedTab?.customName ?? selectedPane?.title
     const statuses = workspacePanes(workspace).filter(pane => pane.agent).map(pane => pane.status)
     const hot = open ? [] : HOT_STATUSES.filter(status => statuses.includes(status))
     const menuTarget: MenuTarget = { kind: 'workspace', workspace, siblings: withAgents }
@@ -568,7 +615,7 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
     )
   })
 
-  // A terminals-only workspace is one line; its panes show only while it holds the open pane.
+  // A shell workspace can be inspected without attaching to its default terminal.
   const selectedTerminalWorkspace = terminalsOnly.find(holdsSelection)
   const restOpen = terminalsOpen || Boolean(query)
   const terminalGroup = terminalsOnly.length > 0 && (
@@ -587,6 +634,8 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
       {restOpen && terminalsOnly.map(workspace => {
         const panes = workspacePanes(workspace)
         const holds = holdsSelection(workspace)
+        const hasSplit = workspace.tabs.some(tab => tab.under.length > 0)
+        const detailsOpen = Boolean(query) || (panes.length > 1 && (terminalDetails[workspace.workspaceId] ?? holds))
         const target = panes.find(pane => pane.tabId === workspace.activeTabId && pane.focused)
           ?? panes.find(pane => pane.tabId === workspace.activeTabId)
           ?? panes[0]
@@ -600,6 +649,16 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
             className={`rounded-lg ${holds ? 'bg-tint-purple/5' : ''} ${dropMark(workspace.workspaceId)}`}
           >
             <div className="group/heading flex items-center rounded-lg bg-tint-blue/10" onContextMenu={event => { if (workspace.workspaceId) openMenuAt(event, menuTarget) }}>
+              {hasSplit && (
+                <button
+                  type="button"
+                  aria-expanded={detailsOpen}
+                  aria-label={`查看 ${workspace.label} 的分屏`}
+                  disabled={Boolean(query)}
+                  onClick={() => setTerminalDetails(previous => ({ ...previous, [workspace.workspaceId]: !detailsOpen }))}
+                  className="min-h-8 w-7 shrink-0 rounded-lg text-xs text-text-secondary hover:bg-bg-tertiary focus-visible:outline-accent-purple [@media(pointer:coarse)]:min-h-11"
+                >{detailsOpen ? '▾' : '▸'}</button>
+              )}
               <button
                 type="button"
                 onClick={() => { if (target) press(target.paneId) }}
@@ -618,7 +677,7 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
               </button>
               {headActions(workspace, terminalsOnly)}
             </div>
-            {((holds && panes.length > 1) || query) && <div className="mb-1 ml-4 mt-1 space-y-0.5 border-l border-border-subtle pl-2">{renderTabs(workspace)}</div>}
+            {detailsOpen && <div className="mb-1 ml-4 mt-1 space-y-0.5 border-l border-border-subtle pl-2">{renderTabs(workspace)}</div>}
           </div>
         )
       })}

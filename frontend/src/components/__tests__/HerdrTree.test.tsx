@@ -155,3 +155,62 @@ describe('Herdr workspace closing', () => {
     expect(screen.getByRole('button', { name: '工作区 开发' })).toBeInTheDocument()
   })
 })
+
+describe('inline pane positions', () => {
+  afterEach(cleanup)
+
+  const split: HerdrListPayload = {
+    ...payload,
+    tabs: [{ tab_id: 't1', workspace_id: 'w1', label: '开发联调', layout: {
+      axis: 'row', weights: [3, 1], children: ['p1', { axis: 'column', children: ['p2', 'p3'] }],
+    } }],
+    panes: [
+      { pane_id: 'p3', workspace_id: 'w1', tab_id: 't1', title: '日志' },
+      { pane_id: 'p1', workspace_id: 'w1', tab_id: 't1', title: '编写代码', agent: 'codex' },
+      { pane_id: 'p2', workspace_id: 'w1', tab_id: 't1', title: '测试' },
+    ],
+  }
+
+  it('maps unsorted terminals to the correct weighted regions and keeps selection local', () => {
+    const onSelect = vi.fn()
+    const view = render(<HerdrTree {...props} payload={split} onSelect={onSelect} />)
+    const log = screen.getByRole('button', { name: /日志\s*右下/ })
+    const cells = log.querySelectorAll('rect')
+    expect(cells).toHaveLength(3)
+    expect(cells[2]).toHaveAttribute('x', '24')
+    expect(cells[2]).toHaveAttribute('y', '11')
+    expect(cells[2]).toHaveAttribute('fill', 'var(--text-primary)')
+    fireEvent.click(log)
+    expect(onSelect).toHaveBeenCalledWith('p3')
+    view.rerender(<HerdrTree {...props} payload={split} selectedPaneId="p3" onSelect={onSelect} />)
+    expect(cells[2]).toHaveAttribute('fill', 'var(--accent-purple)')
+    const heading = screen.getByRole('button', { name: /开发联调.*3 窗格/ })
+    fireEvent.click(heading)
+    expect(heading).toHaveTextContent('当前')
+    expect(screen.queryByText('日志')).toBeNull()
+    view.rerender(<HerdrTree {...props} payload={split} query="右下" />)
+    expect(screen.getByText('日志')).toBeInTheDocument()
+    expect(onSelect).toHaveBeenCalledTimes(1)
+  })
+
+  it('allows inspecting a split shell workspace before connecting to it', () => {
+    const onSelect = vi.fn()
+    const shell = { ...split, panes: split.panes?.map(pane => ({ ...pane, agent: null })) }
+    render(<HerdrTree {...props} onSelect={onSelect} selectedPaneId={null} payload={shell} />)
+    const section = screen.getByRole('button', { name: /只有终端/ })
+    if (section.getAttribute('aria-expanded') === 'false') fireEvent.click(section)
+    fireEvent.click(screen.getByRole('button', { name: '查看 开发 的分屏' }))
+    expect(screen.getByText('右下')).toBeInTheDocument()
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it('keeps all panes selectable without assigning positions for older snapshots', () => {
+    const old = { ...split, tabs: payload.tabs }
+    render(<HerdrTree {...props} payload={old} />)
+    expect(screen.getByRole('button', { name: /3 窗格/ })).toBeInTheDocument()
+    const log = screen.getByRole('button', { name: '日志' })
+    expect(log.querySelector('svg')).toBeNull()
+    fireEvent.click(log)
+    expect(props.onSelect).toHaveBeenCalledWith('p3')
+  })
+})

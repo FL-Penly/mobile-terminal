@@ -73,3 +73,32 @@ async fn mark_only_the_observed_turn_and_reject_remote_targets() {
     assert_eq!(calls.len(), 3);
     assert_eq!(calls[2]["params"]["labels"]["herdr.seen"], "4");
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn list_exposes_split_axes_without_exposing_unavailable_terminals() {
+    let _hc = common::fake_herdr(|method, _| match method {
+        "doc.get" => json!({"value":{"spaces":[{"id":"sp1","tabs":[{"id":"tab1","root":{
+            "type":"row","children":[
+                {"content":{"terminal":"t1"},"size":{"weight":2}},
+                {"type":"column","children":[
+                    {"content":{"terminal":"t2"}},
+                    {"content":{"terminal":"remote/t3"}},
+                    {"content":{"terminal":"t4"},"hidden":true},
+                    {"content":{"terminal":"t5"}}
+                ]}
+            ]
+        }}]}]}}),
+        "terminal.list" => json!({"terminals":[
+            {"address":"t1","state":"live"}, {"address":"t2","state":"live"},
+            {"address":"remote/t3","state":"live"}, {"address":"t4","state":"live"},
+            {"address":"t5","state":"exited"}
+        ]}),
+        _ => panic!("unexpected method {method}"),
+    });
+    let view = common::body_json(common::send_get(common::test_app(), "/api/herdr/list").await).await;
+    assert_eq!(view["panes"].as_array().unwrap().len(), 3);
+    assert_eq!(view["tabs"][0]["layout"], json!({
+        "axis":"row", "weights":[2.0,1.0], "children":["t1",{"axis":"column","children":["t2",null,null]}]
+    }));
+}

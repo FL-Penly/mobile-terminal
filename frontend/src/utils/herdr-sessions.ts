@@ -1,4 +1,5 @@
 import type { AgentStatus, DiscoveredTmuxSession, TmuxProjectGroup } from '../contexts/ServerEventsContext'
+import { herdrLayoutCells, type HerdrLayoutCell, type HerdrSplitLayout } from './herdr-split-layout'
 
 export interface HerdrPane {
   pane_id: string
@@ -26,6 +27,7 @@ export interface HerdrWorkspace {
 }
 
 export interface HerdrTab {
+  layout?: HerdrSplitLayout
   tab_id: string
   workspace_id: string
   label?: string
@@ -167,6 +169,7 @@ export interface HerdrTreeTab {
   /** The raw Herdr label (the position for an unnamed tab). */
   label: string
   customName?: string
+  cells?: HerdrLayoutCell[]
   head: HerdrTreePane
   under: HerdrTreePane[]
 }
@@ -230,7 +233,10 @@ export const buildHerdrTree = (payload: HerdrListPayload | null): HerdrTreeWorks
     knownTabs.forEach((tab, index) => {
       const [head, ...under] = own.filter(pane => pane.tabId === tab.tab_id)
       const name = tabNames.get(tab.tab_id)
-      if (head) tabs.push({ tabId: tab.tab_id, position: index + 1, label: name?.label ?? String(index + 1), customName: name?.custom, head, under })
+      if (head) tabs.push({
+        tabId: tab.tab_id, position: index + 1, label: name?.label ?? String(index + 1),
+        customName: name?.custom, cells: herdrLayoutCells(tab.layout), head, under,
+      })
     })
     own.filter(pane => !pane.tabId || !known.has(pane.tabId)).forEach(pane => {
       tabs.push({ position: tabs.length + 1, label: String(tabs.length + 1), head: pane, under: [] })
