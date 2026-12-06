@@ -219,6 +219,7 @@ export const Toolbar: React.FC = () => {
 
       {isGitOpen !== undefined && (
         <GitPanel
+          session={currentTmuxSession}
           isOpen={isGitOpen}
           onClose={() => setIsGitOpen(false)}
         />

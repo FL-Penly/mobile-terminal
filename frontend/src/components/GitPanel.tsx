@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef, useLayoutEffect } from 'react'
 import { useTerminal } from '../contexts/TerminalContext'
-import { withTerminalTarget } from '../utils/terminal-api'
+import { useGitRead } from '../hooks/useGitRead'
+import { gitTargetKey, withTerminalTarget } from '../utils/terminal-api'
 import { sendJsonUpload } from '../utils/json-upload'
+import { currentTargetRevision } from '../utils/terminal-target-change'
 import { fetchGitDiff } from '../utils/git-diff'
 import { requestSignal } from '../utils/network-quality'
 
@@ -138,7 +140,18 @@ function buildHunkPatch(filename: string, hunk: DiffHunk, status: string | undef
   return [oldHeader, newHeader, header, body, ''].join('\n')
 }
 
-export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
+export const GitPanel: React.FC<GitPanelProps & { session?: string | null }> = ({ isOpen, onClose, session }) => {
+  const { mux, paneId, clientTty } = useTerminal()
+  const [draft, setDraft] = useState('')
+  // The draft belongs to the open editor. Files, confirmations and in-flight
+  // reads belong to the selected terminal and must retire together.
+  const target = gitTargetKey(mux, paneId, clientTty, session)
+  return <GitPanelContent key={target} isOpen={isOpen} onClose={onClose} commitMsg={draft} setCommitMsg={setDraft} />
+}
+
+const GitPanelContent: React.FC<GitPanelProps & { commitMsg: string; setCommitMsg: React.Dispatch<React.SetStateAction<string>> }> = ({
+  isOpen, onClose, commitMsg, setCommitMsg,
+}) => {
   const { mux, paneId, clientTty } = useTerminal()
   const gitUrl = useCallback(
     (url: string) => withTerminalTarget(url, mux, paneId, clientTty),
@@ -146,7 +159,6 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
   )
   const [status, setStatus] = useState<GitStatus | null>(null)
   const [log, setLog] = useState<GitLogEntry[]>([])
-  const [commitMsg, setCommitMsg] = useState('')
   const [actionInProgress, setActionInProgress] = useState(false)
   const [expandedFile, setExpandedFile] = useState<string | null>(null)
   const [fileDiff, setFileDiff] = useState<FileDiff | null>(null)
@@ -164,6 +176,12 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
   const [commitDiffError, setCommitDiffError] = useState(false)
   const [hunkDiscardConfirm, setHunkDiscardConfirm] = useState<{ filename: string; hunk: DiffHunk } | null>(null)
 
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+
   const expansionRevision = useRef(0)
   const expandedRead = useRef<AbortController | null>(null)
   const reviewRead = useRef<AbortController | null>(null)
@@ -173,16 +191,8 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
     reviewRead.current?.abort()
   }, [isOpen, gitUrl])
 
-  const fetchStatus = useCallback(async () => {
-    const data = await gitFetch<GitStatus>(gitUrl('/api/git/status'))
-    if (data) setStatus(data)
-    return data
-  }, [gitUrl])
-
-  const fetchLog = useCallback(async () => {
-    const data = await gitFetch<GitLogEntry[]>(gitUrl('/api/git/log?count=30'))
-    if (data) setLog(data)
-  }, [gitUrl])
+  const fetchStatus = useGitRead<GitStatus>(gitUrl('/api/git/status'), isOpen, setStatus)
+  const fetchLog = useGitRead<GitLogEntry[]>(gitUrl('/api/git/log?count=30'), isOpen, setLog)
 
   useEffect(() => {
     if (!isOpen) return
@@ -269,7 +279,6 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
   const handleUnstage = (files: string[]) => withAction(() => gitPost(gitUrl('/api/git/unstage'), { files }).then(() => {}))
   const handleUnstageAll = () => withAction(() => gitPost(gitUrl('/api/git/unstage'), { all: true }).then(() => {}))
 
-  const confirmDiscard = (file: StatusFile) => setDiscardConfirm(file)
   const executeDiscard = () => {
     if (!discardConfirm) return
     const file = discardConfirm.file
@@ -307,7 +316,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
     }
     const refreshReview = async () => {
       const nextStatus = await fetchStatus()
-      if (reviewMode && !selectedCommit && !reviewSignal?.aborted) await loadReviewDiffs(nextStatus ?? status)
+      if (nextStatus && reviewMode && !selectedCommit && !reviewSignal?.aborted) await loadReviewDiffs(nextStatus)
     }
     await Promise.all([refreshExpanded(), refreshReview()])
     setActionInProgress(false)
@@ -319,13 +328,19 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
     const hasUnstaged = (status?.unstaged.length ?? 0) > 0
     if (!hasStaged && !hasUnstaged) return
 
+    const revision = currentTargetRevision()
+    if (revision === null) return
     setActionInProgress(true)
     if (!hasStaged && hasUnstaged) {
-      await gitPost(gitUrl('/api/git/stage'), { all: true })
+      const staged = await gitPost(gitUrl('/api/git/stage'), { all: true })
+      if (!staged?.success || !mounted.current || revision !== currentTargetRevision()) {
+        setActionInProgress(false)
+        return
+      }
     }
     const result = await gitPost(gitUrl('/api/git/commit'), { message: commitMsg.trim() })
-    if (result?.success) {
-      setCommitMsg('')
+    if (result?.success && mounted.current && revision === currentTargetRevision()) {
+      setCommitMsg(draft => draft === commitMsg ? '' : draft)
       await Promise.all([fetchStatus(), fetchLog()])
     }
     setActionInProgress(false)
@@ -442,6 +457,19 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
     )
   }
 
+  const fileActions: FileActions = {
+    toggle: toggleFileDiff,
+    stage: handleStage,
+    unstage: handleUnstage,
+    discard: setDiscardConfirm,
+    applyHunk: handleHunkAction,
+    discardHunk: setHunkDiscardConfirm,
+  }
+  const actionsRef = useRef(fileActions)
+  // A row can stay mounted across pane and status changes. Dispatch the action
+  // against the handlers from the latest committed panel.
+  useLayoutEffect(() => { actionsRef.current = fileActions })
+
   if (!isOpen) return null
 
   const staged = status?.staged ?? []
@@ -457,6 +485,21 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
     : hasUnstaged
       ? `Commit All ${unstaged.length} file${unstaged.length > 1 ? 's' : ''}`
       : 'Commit'
+
+  const renderFileList = (files: StatusFile[], staged: boolean) => {
+    const selected = expandedFile?.startsWith(staged ? 's:' : 'u:') ? expandedFile.slice(2) : null
+    return (
+      <StatusFileList
+        files={files}
+        staged={staged}
+        selected={selected}
+        diff={selected === null ? null : fileDiff}
+        loading={selected !== null && diffLoading}
+        busy={actionInProgress}
+        actions={actionsRef}
+      />
+    )
+  }
 
   if (reviewMode) {
     return (
@@ -636,25 +679,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
             {staged.length === 0 ? (
               <EmptyHint>No staged files</EmptyHint>
             ) : (
-              staged.map((f) => (
-                <FileRow
-                  key={`s-${f.file}`}
-                  file={f}
-                  expanded={expandedFile === `s:${f.file}`}
-                  onClickFile={() => toggleFileDiff(f.file, true)}
-                  diff={expandedFile === `s:${f.file}` ? fileDiff : null}
-                  diffLoading={expandedFile === `s:${f.file}` && diffLoading}
-                  staged={true}
-                  onHunkAction={handleHunkAction}
-                  onHunkDiscardConfirm={(filename, hunk) => setHunkDiscardConfirm({ filename, hunk })}
-                  actionInProgress={actionInProgress}
-                  actions={
-                    <IconBtn onClick={(e) => { e.stopPropagation(); handleUnstage([f.file]) }} title="Unstage" disabled={actionInProgress}>
-                      <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M3.5 8a.5.5 0 0 1 .5-.5h8a.5.5 0 0 1 0 1H4a.5.5 0 0 1-.5-.5z"/></svg>
-                    </IconBtn>
-                  }
-                />
-              ))
+              renderFileList(staged, true)
             )}
           </Section>
 
@@ -674,30 +699,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
             {unstaged.length === 0 ? (
               <EmptyHint>No changes</EmptyHint>
             ) : (
-              unstaged.map((f) => (
-                <FileRow
-                  key={`u-${f.file}`}
-                  file={f}
-                  expanded={expandedFile === `u:${f.file}`}
-                  onClickFile={() => toggleFileDiff(f.file, false)}
-                  diff={expandedFile === `u:${f.file}` ? fileDiff : null}
-                  diffLoading={expandedFile === `u:${f.file}` && diffLoading}
-                  staged={false}
-                  onHunkAction={handleHunkAction}
-                  onHunkDiscardConfirm={(filename, hunk) => setHunkDiscardConfirm({ filename, hunk })}
-                  actionInProgress={actionInProgress}
-                  actions={
-                    <div className="flex items-center" onClick={(e) => e.stopPropagation()}>
-                      <IconBtn onClick={() => confirmDiscard(f)} title="Discard Changes" disabled={actionInProgress}>
-                        <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M4.4 2.9A6 6 0 0 1 14 8a.75.75 0 0 0 1.5 0 7.5 7.5 0 0 0-13-5.1V1.75a.75.75 0 0 0-1.5 0V5.5a.5.5 0 0 0 .5.5h3.75a.75.75 0 0 0 0-1.5H3.6a6 6 0 0 1 .8-1.6zM.5 8a.75.75 0 0 0-1.5 0 7.5 7.5 0 0 0 13 5.1v1.15a.75.75 0 0 0 1.5 0V10.5a.5.5 0 0 0-.5-.5H9.25a.75.75 0 0 0 0 1.5h1.65a6 6 0 0 1-.8 1.6A6 6 0 0 1 .5 8z"/></svg>
-                      </IconBtn>
-                      <IconBtn onClick={() => handleStage([f.file])} title="Stage Changes" disabled={actionInProgress}>
-                        <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M8 3.5a.5.5 0 0 1 .5.5v3.5H12a.5.5 0 0 1 0 1H8.5V12a.5.5 0 0 1-1 0V8.5H4a.5.5 0 0 1 0-1h3.5V4a.5.5 0 0 1 .5-.5z"/></svg>
-                      </IconBtn>
-                    </div>
-                  }
-                />
-              ))
+              renderFileList(unstaged, false)
             )}
           </Section>
 
@@ -812,21 +814,57 @@ const Section: React.FC<{
   </div>
 ))
 
-const FileRow: React.FC<{
-  file: StatusFile
-  expanded: boolean
-  onClickFile: () => void
-  diff: FileDiff | null
-  diffLoading: boolean
+interface FileActions {
+  toggle: (file: string, staged: boolean) => void
+  stage: (files: string[]) => void
+  unstage: (files: string[]) => void
+  discard: (file: StatusFile) => void
+  applyHunk: (filename: string, hunk: DiffHunk, action: 'stage' | 'unstage' | 'discard', fileStatus?: string) => Promise<void>
+  discardHunk: (value: { filename: string; hunk: DiffHunk }) => void
+}
+
+interface StatusListProps {
+  files: StatusFile[]
   staged: boolean
-  onHunkAction: (filename: string, hunk: DiffHunk, action: 'stage' | 'unstage' | 'discard', fileStatus?: string) => Promise<void>
-  onHunkDiscardConfirm: (filename: string, hunk: DiffHunk) => void
-  actionInProgress: boolean
-  actions: React.ReactNode
-}> = React.memo(({ file, expanded, onClickFile, diff, diffLoading, staged, onHunkAction, onHunkDiscardConfirm, actionInProgress, actions }) => {
-  const filename = file.file.split('/').pop() ?? file.file
-  const dir = file.file.includes('/') ? file.file.substring(0, file.file.lastIndexOf('/') + 1) : ''
-  const badge = STATUS_BADGE[file.status] ?? { bg: 'bg-[#484f58]', text: 'text-[#484f58]' }
+  selected: string | null
+  diff: FileDiff | null
+  loading: boolean
+  busy: boolean
+  actions: React.MutableRefObject<FileActions>
+}
+
+const StatusFileList: React.FC<StatusListProps> = React.memo(({ files, staged, selected, diff, loading, busy, actions }) => (
+  <>
+    {files.map(file => (
+      <FileRow
+        key={file.file}
+        path={file.file}
+        status={file.status}
+        staged={staged}
+        expanded={selected === file.file}
+        diff={selected === file.file ? diff : null}
+        loading={selected === file.file && loading}
+        busy={busy}
+        actions={actions}
+      />
+    ))}
+  </>
+))
+
+const FileRow: React.FC<{
+  path: string
+  status: string
+  expanded: boolean
+  staged: boolean
+  diff: FileDiff | null
+  loading: boolean
+  busy: boolean
+  actions: React.MutableRefObject<FileActions>
+}> = React.memo(({ path, status, expanded, staged, diff, loading, busy, actions }) => {
+  const slash = path.lastIndexOf('/') + 1
+  const filename = path.slice(slash)
+  const dir = path.slice(0, slash)
+  const badge = STATUS_BADGE[status] ?? { bg: 'bg-[#484f58]', text: 'text-[#484f58]' }
 
   return (
     <div>
@@ -834,26 +872,39 @@ const FileRow: React.FC<{
         className={`flex items-center gap-1.5 pl-6 pr-2 py-[5px] cursor-pointer ${
           expanded ? 'bg-[#1c2128]' : 'hover:bg-[#1c2128]'
         }`}
-        onClick={onClickFile}
+        onClick={() => actions.current.toggle(path, staged)}
       >
         <span className={`text-[12px] ${badge.text} shrink-0`}>{filename}</span>
         {dir && <span className="text-[11px] text-text-muted truncate">{dir}</span>}
         <div className="flex-1" />
-        {actions}
+        {staged ? (
+          <IconBtn onClick={e => { e.stopPropagation(); actions.current.unstage([path]) }} title="Unstage" disabled={busy}>
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M3.5 8a.5.5 0 0 1 .5-.5h8a.5.5 0 0 1 0 1H4a.5.5 0 0 1-.5-.5z"/></svg>
+          </IconBtn>
+        ) : (
+          <div className="flex items-center" onClick={e => e.stopPropagation()}>
+            <IconBtn onClick={() => actions.current.discard({ file: path, status })} title="Discard Changes" disabled={busy}>
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M4.4 2.9A6 6 0 0 1 14 8a.75.75 0 0 0 1.5 0 7.5 7.5 0 0 0-13-5.1V1.75a.75.75 0 0 0-1.5 0V5.5a.5.5 0 0 0 .5.5h3.75a.75.75 0 0 0 0-1.5H3.6a6 6 0 0 1 .8-1.6zM.5 8a.75.75 0 0 0-1.5 0 7.5 7.5 0 0 0 13 5.1v1.15a.75.75 0 0 0 1.5 0V10.5a.5.5 0 0 0-.5-.5H9.25a.75.75 0 0 0 0 1.5h1.65a6 6 0 0 1-.8 1.6A6 6 0 0 1 .5 8z"/></svg>
+            </IconBtn>
+            <IconBtn onClick={() => actions.current.stage([path])} title="Stage Changes" disabled={busy}>
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M8 3.5a.5.5 0 0 1 .5.5v3.5H12a.5.5 0 0 1 0 1H8.5V12a.5.5 0 0 1-1 0V8.5H4a.5.5 0 0 1 0-1h3.5V4a.5.5 0 0 1 .5-.5z"/></svg>
+            </IconBtn>
+          </div>
+        )}
         <span className={`text-[10px] ${badge.text} font-semibold w-4 text-center shrink-0`}>
-          {file.status}
+          {status}
         </span>
       </div>
       {expanded && (
         <InlineDiff
           diff={diff}
-          loading={diffLoading}
-          filename={file.file}
+          loading={loading}
+          filename={path}
           staged={staged}
-          fileStatus={file.status}
-          onHunkAction={onHunkAction}
-          onHunkDiscardConfirm={onHunkDiscardConfirm}
-          actionInProgress={actionInProgress}
+          fileStatus={status}
+          onHunkAction={(...args) => actions.current.applyHunk(...args)}
+          onHunkDiscardConfirm={(filename, hunk) => actions.current.discardHunk({ filename, hunk })}
+          actionInProgress={busy}
         />
       )}
     </div>

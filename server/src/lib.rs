@@ -1600,15 +1600,37 @@ fn resolve_git_worktree(
         Ok(root) => root.trim().to_string(),
         // Bare repositories and .git directories have no working-tree root.
         Err(_) if is_git_repo(&cwd) => cwd.clone(),
-        Err(_) => {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                "not_git_repo".into(),
-                format!("'{}' is not a git repository", cwd),
-            ))
-        }
+        Err(_) => return Err(not_git_repo(&cwd)),
     };
     Ok((cwd, git_root))
+}
+
+fn not_git_repo(cwd: &str) -> ApiError {
+    (
+        StatusCode::BAD_REQUEST,
+        "not_git_repo".into(),
+        format!("'{}' is not a git repository", cwd),
+    )
+}
+
+#[derive(Serialize)]
+struct GitMetadata {
+    cwd: String,
+    git_root: String,
+    branch: String,
+}
+
+fn resolve_git_metadata(
+    state: &AppState,
+    target: &TerminalTargetQuery,
+) -> Result<GitMetadata, ApiError> {
+    let cwd = resolve_terminal_cwd(state, target)?;
+    let (git_root, branch) = git_root_and_branch(&cwd).ok_or_else(|| not_git_repo(&cwd))?;
+    Ok(GitMetadata {
+        cwd,
+        git_root,
+        branch,
+    })
 }
 
 fn register_git_context(state: &AppState, git_root: &str) -> String {
@@ -1721,38 +1743,90 @@ fn get_git_root(path: &str) -> String {
         .unwrap_or_else(|_| path.to_string())
 }
 
+fn git_root_and_branch(cwd: &str) -> Option<(String, String)> {
+    // The first flag prints a marker only inside a repository. Keep the
+    // existing fallbacks for bare repositories, unborn HEAD and .git itself.
+    let output = StdCommand::new("git")
+        .current_dir(cwd)
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .args([
+            "rev-parse",
+            "--is-inside-work-tree",
+            "--show-toplevel",
+            "--abbrev-ref",
+            "HEAD",
+        ])
+        .output()
+        .ok()?;
+    if output.stdout.is_empty() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    if output.status.success()
+        && std::env::var_os("GIT_DIR").is_none()
+        && std::env::var_os("GIT_WORK_TREE").is_none()
+    {
+        if let Some((root, branch)) = text
+            .strip_prefix("true\n")
+            .and_then(|body| body.trim_end_matches('\n').rsplit_once('\n'))
+        {
+            if root == root.trim() {
+                return Some((root.to_owned(), branch.trim().to_owned()));
+            }
+        }
+    }
+    let root = get_git_root(cwd);
+    let branch = get_branch(&root);
+    Some((root, branch))
+}
+
 fn get_branch(path: &str) -> String {
     run_cmd_in("git", &["rev-parse", "--abbrev-ref", "HEAD"], path)
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| "unknown".to_string())
 }
 
-fn get_all_branches(path: &str) -> BranchesResponse {
-    let current = get_branch(path);
-
-    let local = run_cmd_in("git", &["branch", "--format=%(refname:short)"], path)
-        .map(|s| {
-            s.lines()
-                .map(|l| l.to_string())
-                .filter(|l| !l.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let remote = run_cmd_in("git", &["branch", "-r", "--format=%(refname:short)"], path)
-        .map(|s| {
-            s.lines()
-                .map(|l| l.to_string())
-                .filter(|l| !l.is_empty() && !l.ends_with("/HEAD"))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    BranchesResponse {
-        local,
-        remote,
+fn get_all_branches(path: &str, current: String) -> BranchesResponse {
+    let mut branches = BranchesResponse {
+        local: Vec::new(),
+        remote: Vec::new(),
         current,
+    };
+    // Classify by full ref, but display Git's short name. The latter can be
+    // ambiguous and detached HEAD has no refs/heads/ prefix.
+    let format = "--format=%(refname)%09%(refname:short)";
+    match run_cmd_in("git", &["branch", "-a", format], path) {
+        Ok(output) => {
+            for (reference, name) in output.lines().filter_map(|s| s.split_once('\t')) {
+                if reference.starts_with("refs/remotes/") {
+                    if !name.ends_with("/HEAD") {
+                        branches.remote.push(name.to_owned());
+                    }
+                } else {
+                    branches.local.push(name.to_owned());
+                }
+            }
+        }
+        Err(_) => {
+            // A failure enumerating one namespace must not hide the other.
+            let format = "--format=%(refname:short)";
+            if let Ok(output) = run_cmd_in("git", &["branch", format], path) {
+                branches
+                    .local
+                    .extend(output.lines().filter(|s| !s.is_empty()).map(str::to_owned));
+            }
+            if let Ok(output) = run_cmd_in("git", &["branch", "-r", format], path) {
+                branches.remote.extend(
+                    output
+                        .lines()
+                        .filter(|s| !s.is_empty() && !s.ends_with("/HEAD"))
+                        .map(str::to_owned),
+                );
+            }
+        }
     }
+    branches
 }
 
 fn get_changed_files(git_root: &str) -> Vec<ChangedFile> {
@@ -2001,30 +2075,19 @@ async fn api_diff(
 ) -> Response {
     #[derive(Serialize)]
     struct WorktreeDiff {
-        cwd: String,
-        git_root: String,
-        branch: String,
+        #[serde(flatten)]
+        metadata: GitMetadata,
         #[serde(flatten)]
         diff: DiffResult,
     }
 
     let outcome = tokio::task::spawn_blocking(move || -> Result<Response, ApiError> {
-        let (cwd, git_root) = resolve_git_worktree(&state, &query.target)?;
-        let branch = get_branch(&git_root);
+        let metadata = resolve_git_metadata(&state, &query.target)?;
         if query.metadata_only {
-            return Ok(Json(
-                serde_json::json!({ "cwd": cwd, "git_root": git_root, "branch": branch }),
-            )
-            .into_response());
+            return Ok(Json(metadata).into_response());
         }
-        let diff = get_files_diff(&git_root);
-        Ok(Json(WorktreeDiff {
-            cwd,
-            git_root,
-            branch,
-            diff,
-        })
-        .into_response())
+        let diff = get_files_diff(&metadata.git_root);
+        Ok(Json(WorktreeDiff { metadata, diff }).into_response())
     })
     .await;
     match outcome {
@@ -2043,22 +2106,15 @@ async fn api_diff(
 async fn api_git_branches(
     axum::extract::State(state): axum::extract::State<AppState>,
     Query(target): Query<TerminalTargetQuery>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
-    let outcome = tokio::task::spawn_blocking(move || -> Result<BranchesResponse, ApiError> {
-        let (_, git_root) = resolve_git_worktree(&state, &target)?;
-        Ok(get_all_branches(&git_root))
+    let outcome = tokio::task::spawn_blocking(move || -> Result<Response, ApiError> {
+        let metadata = resolve_git_metadata(&state, &target)?;
+        git_json(&get_all_branches(&metadata.git_root, metadata.branch), &headers)
     })
     .await;
 
-    match outcome {
-        Ok(Ok(branches)) => json_response(&branches),
-        Ok(Err((status, code, msg))) => json_error(&code, &msg, status),
-        Err(_) => json_error(
-            "internal_error",
-            "Task failed",
-            StatusCode::INTERNAL_SERVER_ERROR,
-        ),
-    }
+    git_read_response(outcome)
 }
 
 // ─── GET /api/git/checkout ─────────────────────────────────────────────────
@@ -2119,21 +2175,21 @@ async fn api_git_checkout(
 // ─── GET /api/git/status ───────────────────────────────────────────────────
 
 #[derive(Serialize)]
-struct StatusFile {
-    file: String,
-    status: String,
+struct StatusFile<'a> {
+    file: &'a str,
+    status: &'static str,
 }
 
 #[derive(Serialize)]
-struct GitStatusResponse {
+struct GitStatusResponse<'a> {
     #[serde(rename = "hunkEncoding")]
     hunk_encoding: &'static str,
-    staged: Vec<StatusFile>,
-    unstaged: Vec<StatusFile>,
+    staged: Vec<StatusFile<'a>>,
+    unstaged: Vec<StatusFile<'a>>,
     branch: String,
 }
 
-fn parse_porcelain_status(output: &str) -> (Vec<StatusFile>, Vec<StatusFile>) {
+fn parse_porcelain_status(output: &str) -> (Vec<StatusFile<'_>>, Vec<StatusFile<'_>>) {
     let mut staged = Vec::new();
     let mut unstaged = Vec::new();
 
@@ -2143,7 +2199,7 @@ fn parse_porcelain_status(output: &str) -> (Vec<StatusFile>, Vec<StatusFile>) {
         }
         let x = line.as_bytes()[0] as char;
         let y = line.as_bytes()[1] as char;
-        let file = line[3..].to_string();
+        let file = &line[3..];
 
         if x != ' ' && x != '?' && x != '!' {
             let status = match x {
@@ -2154,10 +2210,7 @@ fn parse_porcelain_status(output: &str) -> (Vec<StatusFile>, Vec<StatusFile>) {
                 'C' => "C",
                 _ => "M",
             };
-            staged.push(StatusFile {
-                file: file.clone(),
-                status: status.to_string(),
-            });
+            staged.push(StatusFile { file, status });
         }
 
         if y != ' ' && y != '!' {
@@ -2167,44 +2220,81 @@ fn parse_porcelain_status(output: &str) -> (Vec<StatusFile>, Vec<StatusFile>) {
                 '?' => "U",
                 _ => "M",
             };
-            unstaged.push(StatusFile {
-                file: file.clone(),
-                status: status.to_string(),
-            });
+            unstaged.push(StatusFile { file, status });
         }
     }
 
     (staged, unstaged)
 }
 
-async fn api_git_status(
-    axum::extract::State(state): axum::extract::State<AppState>,
-    Query(target): Query<TerminalTargetQuery>,
-) -> Response {
-    let outcome = tokio::task::spawn_blocking(move || -> Result<GitStatusResponse, ApiError> {
-        let (_, git_root) = resolve_git_worktree(&state, &target)?;
-        let branch = get_branch(&git_root);
-        let output =
-            run_cmd_in("git", &["status", "--porcelain=v1"], &git_root).unwrap_or_default();
-        let (staged, unstaged) = parse_porcelain_status(&output);
-        Ok(GitStatusResponse {
-            hunk_encoding: "gzip",
-            staged,
-            unstaged,
-            branch,
-        })
+// Re-run Git for every read; only the exact response (including relative commit
+// dates) can confirm that a panel's in-memory copy still applies.
+fn git_json(value: &impl Serialize, headers: &axum::http::HeaderMap) -> Result<Response, ApiError> {
+    let bytes = serde_json::to_vec(value).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "serialization_error".into(),
+            e.to_string(),
+        )
+    })?;
+    let json = [(header::CONTENT_TYPE, "application/json")];
+    // For tiny lists the validator and conditional request headers cost more
+    // than transferring the JSON again.
+    if bytes.len() < 256 && !headers.contains_key(header::IF_NONE_MATCH) {
+        return Ok((json, bytes).into_response());
+    }
+    let tag = content_etag("git", &bytes);
+    let validators = [
+        (header::ETAG, tag.as_str()),
+        (header::VARY, "Accept-Encoding"),
+    ];
+    Ok(if matches_etag(headers, &tag) {
+        (StatusCode::NOT_MODIFIED, validators).into_response()
+    } else if bytes.len() < 256 {
+        (json, bytes).into_response()
+    } else {
+        (validators, json, bytes).into_response()
     })
-    .await;
+}
 
-    match outcome {
-        Ok(Ok(s)) => json_response(&s),
+fn git_read_response(
+    result: Result<Result<Response, ApiError>, tokio::task::JoinError>,
+) -> Response {
+    let response = match result {
+        Ok(Ok(response)) => response,
         Ok(Err((status, code, msg))) => json_error(&code, &msg, status),
         Err(_) => json_error(
             "internal_error",
             "Task failed",
             StatusCode::INTERNAL_SERVER_ERROR,
         ),
-    }
+    };
+    ([(header::CACHE_CONTROL, "no-store")], response).into_response()
+}
+
+async fn api_git_status(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Query(target): Query<TerminalTargetQuery>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let outcome = tokio::task::spawn_blocking(move || -> Result<Response, ApiError> {
+        let metadata = resolve_git_metadata(&state, &target)?;
+        let output = run_cmd_in("git", &["status", "--porcelain=v1"], &metadata.git_root)
+            .unwrap_or_default();
+        let (staged, unstaged) = parse_porcelain_status(&output);
+        git_json(
+            &GitStatusResponse {
+                hunk_encoding: "gzip",
+                staged,
+                unstaged,
+                branch: metadata.branch,
+            },
+            &headers,
+        )
+    })
+    .await;
+
+    git_read_response(outcome)
 }
 
 // ─── POST /api/git/stage ──────────────────────────────────────────────────
@@ -2430,10 +2520,11 @@ struct GitLogQuery {
 async fn api_git_log(
     axum::extract::State(state): axum::extract::State<AppState>,
     Query(query): Query<GitLogQuery>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
     let count = query.count.unwrap_or(50).min(200);
     let target = query.target;
-    let outcome = tokio::task::spawn_blocking(move || -> Result<Vec<GitLogEntry>, ApiError> {
+    let outcome = tokio::task::spawn_blocking(move || -> Result<Response, ApiError> {
         let (_, git_root) = resolve_git_worktree(&state, &target)?;
         let context = register_git_context(&state, &git_root);
         let format = "%H\x1f%s\x1f%an\x1f%cr";
@@ -2447,7 +2538,7 @@ async fn api_git_log(
             &git_root,
         )
         .map_err(|msg| (StatusCode::INTERNAL_SERVER_ERROR, "log_failed".into(), msg))?;
-        Ok(output
+        let entries: Vec<_> = output
             .lines()
             .filter_map(|line| {
                 let parts: Vec<&str> = line.splitn(4, '\x1f').collect();
@@ -2463,19 +2554,12 @@ async fn api_git_log(
                     None
                 }
             })
-            .collect())
+            .collect();
+        git_json(&entries, &headers)
     })
     .await;
 
-    match outcome {
-        Ok(Ok(entries)) => json_response(&entries),
-        Ok(Err((status, code, msg))) => json_error(&code, &msg, status),
-        Err(_) => json_error(
-            "internal_error",
-            "Task failed",
-            StatusCode::INTERNAL_SERVER_ERROR,
-        ),
-    }
+    git_read_response(outcome)
 }
 
 // ─── GET /api/git/commit-diff ──────────────────────────────────────────────
@@ -4110,7 +4194,7 @@ impl TmuxSample {
 fn tmux_status(state: &AppState, tty: Option<String>) -> TmuxStatus {
     let tty = get_effective_client_tty(state, tty);
     let cwd = get_cwd(tty.clone());
-    let (path, branch) = tmux_git_status(cwd);
+    let (path, branch) = git_root_and_branch(&cwd).unwrap_or((cwd, String::new()));
     let current_session = get_current_tmux_session(tty.as_deref());
     let tui_active = current_session.as_ref().is_some_and(|session| {
         run_cmd(
@@ -4132,46 +4216,6 @@ fn tmux_status(state: &AppState, tty: Option<String>) -> TmuxStatus {
         current_session,
         snapshot: get_tmux_snapshot(state),
     }
-}
-
-fn tmux_git_status(cwd: String) -> (String, String) {
-    // The first flag prints a marker only inside a repository. Keep the
-    // existing fallbacks for bare repositories, unborn HEAD and .git itself.
-    let output = StdCommand::new("git")
-        .current_dir(&cwd)
-        .env_remove("TMUX")
-        .env_remove("TMUX_PANE")
-        .args([
-            "rev-parse",
-            "--is-inside-work-tree",
-            "--show-toplevel",
-            "--abbrev-ref",
-            "HEAD",
-        ])
-        .output();
-    let Ok(output) = output else {
-        return (cwd, String::new());
-    };
-    if output.stdout.is_empty() {
-        return (cwd, String::new());
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    if output.status.success()
-        && std::env::var_os("GIT_DIR").is_none()
-        && std::env::var_os("GIT_WORK_TREE").is_none()
-    {
-        if let Some((root, branch)) = text
-            .strip_prefix("true\n")
-            .and_then(|body| body.trim_end_matches('\n').rsplit_once('\n'))
-        {
-            if root == root.trim() {
-                return (root.to_owned(), branch.trim().to_owned());
-            }
-        }
-    }
-    let root = get_git_root(&cwd);
-    let branch = get_branch(&root);
-    (root, branch)
 }
 
 async fn api_events(
@@ -4329,7 +4373,7 @@ fn parse_config_object(content: &str) -> Result<ConfigObject<'_>, ApiError> {
     })
 }
 
-fn config_etag(view: &str, content: &[u8]) -> String {
+fn content_etag(view: &str, content: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("W/\"{view}-{:x}\"", Sha256::digest(content))
 }
@@ -4340,7 +4384,7 @@ fn read_user_config(path: PathBuf, grouped: bool, headers: &axum::http::HeaderMa
         Err((status, code, msg)) => return json_error(&code, &msg, status),
     };
     let view = if grouped { "grouped" } else { "full" };
-    let etag = config_etag(view, content.as_bytes());
+    let etag = content_etag(view, content.as_bytes());
     let response_headers = [
         (header::CACHE_CONTROL, "no-store"),
         (header::ETAG, etag.as_str()),
@@ -4578,7 +4622,7 @@ async fn write_user_config(
             // The cached templates can advance only when this exact input was
             // the base of the successful command edit, including external fields.
             let same_base = matches!(&patch, ConfigPatch::Commands(Some(tag))
-                if tag.as_bytes() == config_etag("grouped", content.as_bytes()).as_bytes());
+                if tag.as_bytes() == content_etag("grouped", content.as_bytes()).as_bytes());
             let (key, value) = match patch {
                 ConfigPatch::Commands(_) => {
                     let edit: CommandsPatch = serde_json::from_slice(&body).map_err(|error| {
@@ -4630,7 +4674,7 @@ async fn write_user_config(
                 )
             })?;
             atomic_write(&path, &data)?;
-            return Ok(same_base.then(|| ("vibeterm-config-etag", config_etag("grouped", &data))));
+            return Ok(same_base.then(|| ("vibeterm-config-etag", content_etag("grouped", &data))));
         }
         let object: ConfigObject = serde_json::from_slice(&body).map_err(|_| {
             (
@@ -6910,7 +6954,10 @@ mod tests {
             } else {
                 (cwd.clone(), String::new())
             };
-            assert_eq!(tmux_git_status(cwd), (expected_path, expected_branch));
+            assert_eq!(
+                git_root_and_branch(&cwd).unwrap_or((cwd, String::new())),
+                (expected_path, expected_branch)
+            );
         };
         git(&["init", "-q", "-b", "initial"]);
         git(&["init", "-q", "--bare", bare.to_str().unwrap()]);

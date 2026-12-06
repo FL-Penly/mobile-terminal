@@ -207,6 +207,47 @@ async fn git_status_returns_branch_and_porcelain_breakdown() {
 
 #[tokio::test]
 #[serial]
+async fn git_status_validates_the_current_body_and_omits_tags_for_tiny_lists() {
+    use axum::{body::Body, http::Request};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    let repo = TestRepo::new();
+    let app = test_app();
+    let read = |etag: Option<String>| {
+        let mut req = Request::builder().uri("/api/git/status");
+        if let Some(etag) = etag {
+            req = req.header("if-none-match", etag);
+        }
+        app.clone().oneshot(req.body(Body::empty()).unwrap())
+    };
+    for i in 0..12 {
+        repo.write(&format!("change-{i}.txt"), "new");
+    }
+    let first = read(None).await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(first.headers()["cache-control"], "no-store");
+    let tag = first.headers()["etag"].to_str().unwrap().to_owned();
+    let same = read(Some(tag.clone())).await.unwrap();
+    assert_eq!(same.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(same.headers()["etag"], tag);
+    assert!(same.into_body().collect().await.unwrap().to_bytes().is_empty());
+
+    repo.git(&["add", "change-0.txt"]);
+    let changed = read(Some(tag)).await.unwrap();
+    assert_eq!(changed.status(), StatusCode::OK);
+    let changed_tag = changed.headers()["etag"].to_str().unwrap().to_owned();
+    assert_eq!(body_json(changed).await["staged"][0]["file"], "change-0.txt");
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-qm", "all changes"]);
+    let clean = read(Some(changed_tag)).await.unwrap();
+    assert_eq!(clean.status(), StatusCode::OK);
+    assert!(!clean.headers().contains_key("etag"));
+    assert_eq!(body_json(clean).await["unstaged"], json!([]));
+}
+
+#[tokio::test]
+#[serial]
 async fn compressed_hunk_writes_keep_the_decoded_body_limit() {
     use axum::{body::Body, http::Request};
     use flate2::{write::GzEncoder, Compression};
@@ -263,6 +304,48 @@ async fn git_branches_returns_local_branches() {
     assert!(local.iter().any(|b| b == "main"));
     assert!(local.iter().any(|b| b == "feature"));
     assert_eq!(body["current"], "feature");
+}
+
+#[tokio::test]
+#[serial]
+async fn branch_list_preserves_git_order_and_ambiguous_names_when_detached() {
+    let repo = TestRepo::new();
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
+    repo.git(&["branch", "origin/main"]);
+    repo.git(&["branch", "topic/HEAD"]);
+    repo.git(&["tag", "main"]);
+    repo.git(&["checkout", "--detach", "-q", "HEAD"]);
+    repo.git(&["config", "branch.sort", "-refname"]);
+
+    let listed = |args: &[&str], remote: bool| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&repo.path)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .filter(|s| !(s.is_empty() || remote && s.ends_with("/HEAD")))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let data = body_json(send_get(test_app(), "/api/git/branches").await).await;
+    assert_eq!(data["current"], "HEAD");
+    assert_eq!(
+        data["local"],
+        json!(listed(&["branch", "--format=%(refname:short)"], false))
+    );
+    assert_eq!(
+        data["remote"],
+        json!(listed(&["branch", "-r", "--format=%(refname:short)"], true))
+    );
 }
 
 #[tokio::test]

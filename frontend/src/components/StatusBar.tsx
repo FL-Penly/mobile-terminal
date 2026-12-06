@@ -3,6 +3,7 @@ import { useTerminal } from '../contexts/TerminalContext'
 import { useServerEvents } from '../contexts/ServerEventsContext'
 import { useNetworkQuality } from '../hooks/useNetworkQuality'
 import { BranchSelector } from './BranchSelector'
+import { gitTargetKey } from '../utils/terminal-api'
 import { VISIBLE_RTT_MS } from '../utils/network-quality'
 
 const formatRtt = (ms: number): string => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`)
@@ -20,7 +21,7 @@ interface StatusBarProps {
 }
 
 export const StatusBar: React.FC<StatusBarProps> = ({ onOpenSessions }) => {
-  const { connectionState } = useTerminal()
+  const { connectionState, mux, paneId, clientTty } = useTerminal()
   const { branch, path, isOffline, refresh, currentTmuxSession, tmuxSessions } = useServerEvents()
   const { rtt, degraded } = useNetworkQuality()
 
@@ -63,7 +64,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({ onOpenSessions }) => {
           <span className="text-text-muted">(offline)</span>
         ) : (
           <>
-            <BranchSelector currentBranch={branch || '-'} onBranchChange={handleBranchChange} />
+            <BranchSelector key={gitTargetKey(mux, paneId, clientTty, currentTmuxSession)} currentBranch={branch || '-'} onBranchChange={handleBranchChange} />
             <span className="text-border-subtle shrink-0">│</span>
             <span className="truncate" title={path}>{truncatePath(path)}</span>
           </>

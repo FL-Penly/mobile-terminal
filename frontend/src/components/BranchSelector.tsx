@@ -1,5 +1,6 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react'
+import React, { useState, useRef, useEffect } from 'react'
 import { useTerminal } from '../contexts/TerminalContext'
+import { useGitRead } from '../hooks/useGitRead'
 import { withTerminalTarget } from '../utils/terminal-api'
 import { requestSignal } from '../utils/network-quality'
 
@@ -23,29 +24,23 @@ export const BranchSelector: React.FC<BranchSelectorProps> = React.memo(({ curre
   const dropdownRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
-   const fetchBranches = useCallback(async () => {
-     setIsLoading(true)
-     try {
-       const res = await fetch(withTerminalTarget('/api/git/branches', mux, paneId, clientTty), { signal: requestSignal(5000) })
-      if (res.ok) {
-        const data = await res.json()
-        setBranches(data)
-      }
-    } catch {
-      setBranches({ local: [], remote: [], current: '' })
-    } finally {
-      setIsLoading(false)
-    }
-  }, [clientTty, mux, paneId])
-
+  const fetchBranches = useGitRead<BranchData>(
+    withTerminalTarget('/api/git/branches', mux, paneId, clientTty), isOpen, setBranches, 5000,
+  )
   useEffect(() => {
-    if (isOpen) {
-      fetchBranches()
-      const timer = setTimeout(() => inputRef.current?.focus(), 100)
-      return () => clearTimeout(timer)
-    } else {
+    if (!isOpen) {
       setSearch('')
+      return
     }
+    let open = true
+    setIsLoading(true)
+    void fetchBranches().then(data => {
+      if (!open) return
+      if (!data) setBranches({ local: [], remote: [], current: '' })
+      setIsLoading(false)
+    })
+    const timer = setTimeout(() => inputRef.current?.focus(), 100)
+    return () => { open = false; clearTimeout(timer) }
   }, [isOpen, fetchBranches])
 
   useEffect(() => {

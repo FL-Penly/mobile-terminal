@@ -1,6 +1,6 @@
 import { requestTimeout } from './network-quality'
 
-interface JsonRequest extends Pick<RequestInit, 'method' | 'headers' | 'body'> {
+interface JsonRequest extends Pick<RequestInit, 'method' | 'headers' | 'body' | 'cache'> {
   signal: AbortSignal
   timeoutMs: number
   readErrorBody?: boolean

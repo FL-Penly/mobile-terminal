@@ -1,6 +1,10 @@
 import type { TerminalMux } from '../contexts/TerminalContext'
 import { requestSignal } from './network-quality'
 
+export function gitTargetKey(mux: TerminalMux, pane: string | null, tty: string | null, session?: string | null) {
+  return JSON.stringify(mux === 'herdr' ? [mux, pane] : [mux, tty, session ?? null])
+}
+
 export const withTerminalTarget = (
   url: string,
   mux: TerminalMux,

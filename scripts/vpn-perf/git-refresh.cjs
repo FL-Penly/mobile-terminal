@@ -47,17 +47,26 @@ async function main() {
           const commit = page.getByRole('button', { name: 'Commit All 1 file', exact: true })
           await commit.waitFor()
           await page.getByPlaceholder(/^Message/).fill(message)
-          const paths = ['/stage', '/commit', '/status', '/log']
-          const times = {}
-          const key = req => paths.find(k => new URL(req.url()).pathname === '/api/git' + k)
-          page.on('request', req => { const k = key(req); if (k) times[k] = { start: Date.now() } })
-          page.on('requestfinished', req => { const k = key(req); if (k && times[k]) times[k].end = Date.now() })
+          const since = await page.evaluate(() => performance.now())
           await commit.click()
-          const deadline = Date.now() + 10000
-          while (!paths.every(k => times[k]?.end)) {
-            if (Date.now() > deadline) throw Error(JSON.stringify(times))
-            await new Promise(resolve => setTimeout(resolve, 20))
-          }
+          await page.getByText('No changes', { exact: true }).waitFor()
+          await page.getByText('Commits', { exact: true }).click()
+          await page.getByText(message, { exact: true }).waitFor()
+          // Chromium may omit the DevTools requestfinished event for streamed
+          // fetch bodies. Read completion times from the document's own clock.
+          const timing = await page.waitForFunction(since => {
+            const paths = ['/stage', '/commit', '/status', '/log']
+            const result = {}
+            for (const entry of performance.getEntriesByType('resource')) {
+              const path = paths.find(k => new URL(entry.name).pathname === '/api/git' + k)
+              if (path && entry.startTime >= since && entry.responseEnd) {
+                result[path] = { start: entry.startTime, end: entry.responseEnd }
+              }
+            }
+            return paths.every(path => result[path]) && result
+          }, since, { timeout: 10000 })
+          const times = await timing.jsonValue()
+          await timing.dispose()
           assert.equal(git('log', '-1', '--format=%s'), message)
           assert.equal(git('status', '--porcelain'), '')
           assert.ok(times['/commit'].start >= times['/stage'].start)
