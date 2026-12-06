@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { useTerminal } from '../contexts/TerminalContext'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { Toolbar } from './Toolbar'
@@ -11,32 +11,26 @@ const SIDEBAR_COLLAPSED_KEY = 'tmux_sidebar_collapsed'
 export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { terminalRef } = useTerminal()
   const isDesktop = useMediaQuery('(min-width: 768px)')
-  const [viewportHeight, setViewportHeight] = useState<number | null>(null)
+  const layoutRef = useRef<HTMLDivElement>(null)
   const [desktopCollapsed, setDesktopCollapsed] = useState(() => localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true')
   const [mobileOpen, setMobileOpen] = useState(false)
 
-  const updateHeight = useCallback(() => {
-    const vv = window.visualViewport
-    if (vv) {
-      setViewportHeight(vv.height)
+  useEffect(() => {
+    const viewport = window.visualViewport
+    const layout = layoutRef.current
+    if (!viewport || !layout) return
+    const updateHeight = () => {
+      const height = viewport.height ? `${viewport.height}px` : ''
+      if (layout.style.height !== height) layout.style.height = height
+    }
+    viewport.addEventListener('resize', updateHeight)
+    viewport.addEventListener('scroll', updateHeight)
+    updateHeight()
+    return () => {
+      viewport.removeEventListener('resize', updateHeight)
+      viewport.removeEventListener('scroll', updateHeight)
     }
   }, [])
-
-  useEffect(() => {
-    const vv = window.visualViewport
-    if (!vv) return
-
-    vv.addEventListener('resize', updateHeight)
-    vv.addEventListener('scroll', updateHeight)
-    updateHeight()
-
-    return () => {
-      vv.removeEventListener('resize', updateHeight)
-      vv.removeEventListener('scroll', updateHeight)
-    }
-  }, [updateHeight])
-
-  const heightStyle = viewportHeight ? { height: `${viewportHeight}px` } : { height: '100dvh' }
 
   const openSessions = () => {
     if (isDesktop) {
@@ -54,8 +48,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
   return (
     <div
-      className="flex flex-col bg-bg-primary overflow-hidden text-text-primary font-sans selection:bg-accent-blue/30"
-      style={heightStyle}
+      ref={layoutRef}
+      className="flex h-[100dvh] flex-col bg-bg-primary overflow-hidden text-text-primary font-sans selection:bg-accent-blue/30"
     >
       <StatusBar onOpenSessions={openSessions} />
 

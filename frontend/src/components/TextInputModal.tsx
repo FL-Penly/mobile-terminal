@@ -179,24 +179,21 @@ export const TextInputModal: React.FC<TextInputBarProps> = ({
   const editableVariableKeys = useMemo(() => groupVariables.editable.map(variable => variable.key), [groupVariables])
   const hasVariables = groupVariables.editable.length > 0 || groupVariables.derived.length > 0
 
-  const maxHeight = typeof window !== 'undefined'
-    ? (window.visualViewport?.height || window.innerHeight) * MAX_HEIGHT_RATIO
-    : 200
-
   const autoResize = useCallback(() => {
     const ta = textareaRef.current
     if (!ta) return
+    const maxHeight = (window.visualViewport?.height || window.innerHeight) * MAX_HEIGHT_RATIO
     ta.style.height = `${SINGLE_LINE}px`
     const scrollH = ta.scrollHeight
     ta.style.height = `${Math.min(scrollH, maxHeight)}px`
     ta.style.overflowY = scrollH > maxHeight ? 'auto' : 'hidden'
-  }, [maxHeight])
+  }, [])
 
   useEffect(() => {
     if (isOpen) {
       const draft = sessionStorage.getItem(DRAFT_KEY)
       if (draft) setText(draft)
-      setTimeout(() => {
+      const timer = window.setTimeout(() => {
         const textarea = textareaRef.current
         if (!textarea) return
         textarea.focus()
@@ -204,6 +201,12 @@ export const TextInputModal: React.FC<TextInputBarProps> = ({
         autoResize()
         textarea.scrollTop = textarea.scrollHeight
       }, 50)
+      const viewport = window.visualViewport ?? window
+      viewport.addEventListener('resize', autoResize)
+      return () => {
+        window.clearTimeout(timer)
+        viewport.removeEventListener('resize', autoResize)
+      }
     } else {
       setShowHistory(false)
       setShowGroups(false)

@@ -265,8 +265,14 @@ fn build_router_with_cache(state: AppState, static_cache: static_cache::StaticCa
         .route("/api/git/unstage", post(api_git_unstage))
         .route("/api/git/discard", post(api_git_discard))
         .route("/api/git/commit", post(api_git_commit))
-        .route("/api/git/stage-hunk", post(api_git_stage_hunk))
-        .route("/api/git/discard-hunk", post(api_git_discard_hunk))
+        .route(
+            "/api/git/stage-hunk",
+            post(api_git_stage_hunk).layer(tower_http::decompression::RequestDecompressionLayer::new()),
+        )
+        .route(
+            "/api/git/discard-hunk",
+            post(api_git_discard_hunk).layer(tower_http::decompression::RequestDecompressionLayer::new()),
+        )
         .route("/api/tmux/switch", get(api_tmux_switch))
         .route("/api/tmux/create", get(api_tmux_create))
         .route("/api/tmux/kill", get(api_tmux_kill))
@@ -2111,6 +2117,8 @@ struct StatusFile {
 
 #[derive(Serialize)]
 struct GitStatusResponse {
+    #[serde(rename = "hunkEncoding")]
+    hunk_encoding: &'static str,
     staged: Vec<StatusFile>,
     unstaged: Vec<StatusFile>,
     branch: String,
@@ -2171,6 +2179,7 @@ async fn api_git_status(
             run_cmd_in("git", &["status", "--porcelain=v1"], &git_root).unwrap_or_default();
         let (staged, unstaged) = parse_porcelain_status(&output);
         Ok(GitStatusResponse {
+            hunk_encoding: "gzip",
             staged,
             unstaged,
             branch,

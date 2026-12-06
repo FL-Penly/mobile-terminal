@@ -11,12 +11,6 @@ function App() {
   useEffect(() => {
     markStartup('react-mounted')
     window.dispatchEvent(new Event('vibeterm:ready'))
-    const setVh = () => {
-      const vh = window.innerHeight * 0.01
-      document.documentElement.style.setProperty('--vh', `${vh}px`)
-    }
-    setVh()
-    window.addEventListener('resize', setVh)
     // Opening another fragment link is a browser navigation. Retire the old
     // controller and its UI (including copy/compose dialogs) together.
     const onHashChange = (event: HashChangeEvent) => {
@@ -26,7 +20,6 @@ function App() {
     }
     window.addEventListener('hashchange', onHashChange)
     return () => {
-      window.removeEventListener('resize', setVh)
       window.removeEventListener('hashchange', onHashChange)
     }
   }, [])

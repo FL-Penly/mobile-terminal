@@ -197,11 +197,57 @@ async fn git_status_returns_branch_and_porcelain_breakdown() {
     let resp = send_get(test_app(), "/api/git/status").await;
     assert_status(&resp, StatusCode::OK);
     let body = body_json(resp).await;
+    assert_eq!(body["hunkEncoding"], "gzip");
     assert_eq!(body["branch"], "main");
     let staged = body["staged"].as_array().unwrap();
     let unstaged = body["unstaged"].as_array().unwrap();
     assert!(staged.iter().any(|f| f["file"] == "new.txt"));
     assert!(unstaged.iter().any(|f| f["file"] == "README.md"));
+}
+
+#[tokio::test]
+#[serial]
+async fn compressed_hunk_writes_keep_the_decoded_body_limit() {
+    use axum::{body::Body, http::Request};
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::Write;
+    use tower::ServiceExt;
+
+    let repo = TestRepo::new();
+    repo.write("README.md", "# 中文🙂\n");
+    let patch = "--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-# initial\n+# 中文🙂\n";
+    let app = test_app();
+    for (path, data, expected) in [
+        ("/api/git/stage-hunk", patch.to_owned(), StatusCode::OK),
+        ("/api/git/discard-hunk", patch.to_owned(), StatusCode::OK),
+        (
+            "/api/git/stage-hunk",
+            "a".repeat(2 * 1024 * 1024),
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+    ] {
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+        gzip.write_all(&serde_json::to_vec(&json!({"patch": data})).unwrap())
+            .unwrap();
+        let request = Request::post(path)
+            .header("Content-Type", "application/json")
+            .header("Content-Encoding", "gzip")
+            .body(Body::from(gzip.finish().unwrap()))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_status(&response, expected);
+    }
+    assert_eq!(
+        std::fs::read_to_string(repo.path.join("README.md")).unwrap(),
+        "# initial\n"
+    );
+    let index = Command::new("git")
+        .args(["show", ":README.md"])
+        .current_dir(&repo.path)
+        .output()
+        .unwrap();
+    assert!(index.status.success());
+    assert_eq!(index.stdout, "# 中文🙂\n".as_bytes());
 }
 
 #[tokio::test]

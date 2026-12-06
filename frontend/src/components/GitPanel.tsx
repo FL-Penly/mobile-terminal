@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import React, { useState, useEffect, useCallback, useMemo, useRef, useLayoutEffect } from 'react'
 import { useTerminal } from '../contexts/TerminalContext'
 import { withTerminalTarget } from '../utils/terminal-api'
+import { sendJsonUpload } from '../utils/json-upload'
 import { fetchGitDiff } from '../utils/git-diff'
 import { requestSignal } from '../utils/network-quality'
 
@@ -10,6 +11,7 @@ interface StatusFile {
 }
 
 interface GitStatus {
+  hunkEncoding?: string
   staged: StatusFile[]
   unstaged: StatusFile[]
   branch: string
@@ -286,7 +288,12 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
     const revision = expansionRevision.current
     const reviewSignal = reviewRead.current?.signal
     setActionInProgress(true)
-    await gitPost(url, body)
+    try {
+      await sendJsonUpload(url, JSON.stringify(body), 'POST', { 'Content-Type': 'application/json' },
+        status?.hunkEncoding === 'gzip', 10000)
+    } catch (error) {
+      console.error('[GitPanel] Hunk upload failed:', error)
+    }
 
     const refreshExpanded = async () => {
       if (!expandedFile || revision !== expansionRevision.current) return
@@ -870,10 +877,10 @@ const InlineDiff: React.FC<{
     ) : !diff || diff.hunks.length === 0 ? (
       <div className="px-4 py-3 text-[11px] text-text-muted">{diff?.binary ? 'Binary file' : 'No diff available'}</div>
     ) : (
-      <table className="w-full text-[11px] font-mono border-collapse leading-[18px]">
-        <tbody>
-          {diff.hunks.map((hunk, hi) => (
-            <React.Fragment key={hi}>
+      <table className="w-full text-[11px] font-mono border-separate border-spacing-0 leading-[18px]">
+        {diff.hunks.map((hunk, hi) => (
+          <React.Fragment key={hi}>
+            <tbody>
               <tr>
                 <td colSpan={4} className="px-2 py-0.5 text-[#6e7681] bg-[#161b22] text-[10px] select-none">
                   <div className="flex items-center justify-between">
@@ -908,10 +915,10 @@ const InlineDiff: React.FC<{
                   </div>
                 </td>
               </tr>
-              <DiffLines lines={hunk.lines} />
-            </React.Fragment>
-          ))}
-        </tbody>
+            </tbody>
+            <DiffLines lines={hunk.lines} />
+          </React.Fragment>
+        ))}
       </table>
     )}
   </div>
@@ -919,22 +926,63 @@ const InlineDiff: React.FC<{
 
 // Editing the commit message or a hunk action changes the panel controls.
 // The line cells depend only on the diff returned by Git.
-const DiffLines = React.memo(({ lines }: { lines: DiffHunk['lines'] }) => (
-  <>{expandLines(lines).map((line, li) => (
-    <tr key={li} className={LINE_BG[line.type]}>
-      <td className={`pl-2 pr-1 text-right select-none w-[1%] whitespace-nowrap ${LINE_GUTTER[line.type]} opacity-50 text-[10px]`}>
-        {line.old_num ?? ''}
-      </td>
-      <td className={`px-1 text-right select-none w-[1%] whitespace-nowrap ${LINE_GUTTER[line.type]} opacity-50 text-[10px]`}>
-        {line.new_num ?? ''}
-      </td>
-      <td className={`px-0.5 select-none w-[1%] ${LINE_GUTTER[line.type]}`}>
-        {LINE_PREFIX[line.type]}
-      </td>
-      <td className="px-1 whitespace-pre text-[#e6edf3]">{line.content}</td>
-    </tr>
-  ))}</>
-))
+function makeDiffRow(type: DiffLine['type']): HTMLTableRowElement {
+  const row = document.createElement('tr')
+  row.className = LINE_BG[type]
+  row.insertCell().className = `pl-2 pr-1 text-right select-none w-[1%] whitespace-nowrap ${LINE_GUTTER[type]} opacity-50 text-[10px]`
+  row.insertCell().className = `px-1 text-right select-none w-[1%] whitespace-nowrap ${LINE_GUTTER[type]} opacity-50 text-[10px]`
+  const marker = row.insertCell()
+  marker.className = `px-0.5 select-none w-[1%] ${LINE_GUTTER[type]}`
+  marker.textContent = LINE_PREFIX[type]
+  row.insertCell().className = 'px-1 whitespace-pre text-[#e6edf3]'
+  return row
+}
+
+const rowTemplates: Partial<Record<DiffLine['type'], HTMLTableRowElement>> = {}
+
+function setCellText(cell: HTMLTableCellElement, value: string) {
+  // Keep the text node when updating a cell selected in the browser.
+  const text = cell.firstChild
+  if (text) {
+    if (text.nodeValue !== value) text.nodeValue = value
+  } else if (value) cell.textContent = value
+}
+
+const DiffLines = React.memo(({ lines }: { lines: DiffHunk['lines'] }) => {
+  const section = useRef<HTMLTableSectionElement>(null)
+  useLayoutEffect(() => {
+    const body = section.current
+    if (!body) return
+    const added = document.createDocumentFragment()
+    let current = body.firstElementChild as HTMLTableRowElement | null
+    for (const line of expandLines(lines)) {
+      const template = rowTemplates[line.type] ??= makeDiffRow(line.type)
+      const row = current ?? template.cloneNode(true) as HTMLTableRowElement
+      if (current) {
+        current = row.nextElementSibling as HTMLTableRowElement | null
+        // Refresh a changed hunk in place so browser find and selection keep
+        // their original nodes, including when the same diff is fetched again.
+        if (row.className !== template.className) {
+          row.className = template.className
+          for (let col = 0; col < 3; col++) row.cells[col].className = template.cells[col].className
+          setCellText(row.cells[2], LINE_PREFIX[line.type])
+        }
+      } else {
+        added.appendChild(row)
+      }
+      setCellText(row.cells[0], String(line.old_num ?? ''))
+      setCellText(row.cells[1], String(line.new_num ?? ''))
+      setCellText(row.cells[3], line.content)
+    }
+    while (current) {
+      const next = current.nextElementSibling as HTMLTableRowElement | null
+      current.remove()
+      current = next
+    }
+    body.appendChild(added)
+  }, [lines])
+  return <tbody ref={section} />
+})
 
 const HunkBtn: React.FC<{
   label: string

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { InputSendResult } from '../../contexts/TerminalContext'
@@ -31,6 +31,33 @@ describe('TextInputModal reliable send', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+
+  it('fits an open draft to keyboard height without moving the caret or stealing focus', () => {
+    vi.useFakeTimers()
+    try {
+      const viewport = Object.assign(new EventTarget(), { height: 800 })
+      vi.stubGlobal('visualViewport', viewport)
+      renderModal(vi.fn())
+      const input = screen.getByPlaceholderText<HTMLTextAreaElement>('Type or paste text...')
+      Object.defineProperty(input, 'scrollHeight', { value: 500 })
+      fireEvent.change(input, { target: { value: 'draft 中文' } })
+      act(() => vi.advanceTimersByTime(50))
+      input.setSelectionRange(2, 5)
+      const send = screen.getByRole('button', { name: 'Send' })
+      send.focus()
+      viewport.height = 500
+      act(() => {
+        viewport.dispatchEvent(new Event('resize'))
+        vi.advanceTimersByTime(100)
+      })
+      expect(input.style.height).toBe('200px')
+      expect(input.style.overflowY).toBe('auto')
+      expect([input.selectionStart, input.selectionEnd]).toEqual([2, 5])
+      expect(send).toHaveFocus()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps the complete draft open and out of history when sending fails', async () => {

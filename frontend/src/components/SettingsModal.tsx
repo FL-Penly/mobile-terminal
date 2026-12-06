@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { legacyGroupSelection, rawFieldParts } from '../../public/config-raw.js'
-import { requestSignal, requestTimeout } from '../utils/network-quality'
+import { sendJsonUpload } from '../utils/json-upload'
+import { requestTimeout } from '../utils/network-quality'
 
 export interface UserCommand {
   label: string
@@ -290,29 +291,9 @@ export function canPatchGroup(config: UserConfig, previous?: UserConfig): boolea
 }
 
 async function sendConfig(json: string, method: 'PATCH' | 'POST', media: string, base?: string | null): Promise<Response> {
-  let body: string | Blob = json
   const headers: Record<string, string> = { 'Content-Type': media }
   if (base) headers['vibeterm-config-base'] = base
-  const plain = new Blob([json])
-  if (acceptsGzip && plain.size >= 4096 && typeof CompressionStream === 'function') {
-    try {
-      const compressed = await new Response(plain.stream().pipeThrough(new CompressionStream('gzip'))).blob()
-      if (compressed.size < plain.size) {
-        body = compressed
-        headers['Content-Encoding'] = 'gzip'
-      }
-    } catch {
-      // Some embedded browsers expose CompressionStream without a usable Blob stream.
-      acceptsGzip = false
-    }
-  }
-  // Fetch does not expose upload progress. Allow for the bytes actually sent
-  // on a slow uplink; keep the short deadline for small edits.
-  const bytes = typeof body === 'string' ? plain.size : body.size
-  const uploadMs = bytes >= 4096 ? Math.ceil(bytes / 8192 * 1000) : 0
-  return fetch('/api/user-config', {
-    method, headers, body, signal: requestSignal(3000 + uploadMs),
-  })
+  return sendJsonUpload('/api/user-config', json, method, headers, acceptsGzip, 3000)
 }
 
 export async function saveUserConfig(config: ConfigEdit, previous?: UserConfig): Promise<UserConfig | void> {
