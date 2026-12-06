@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTerminal } from '../contexts/TerminalContext'
 import { withTerminalTarget } from '../utils/terminal-api'
+import { fetchGitDiff } from '../utils/git-diff'
 import { requestSignal } from '../utils/network-quality'
 
 interface StatusFile {
@@ -23,7 +24,7 @@ interface DiffLine {
 
 interface DiffHunk {
   header: string
-  lines: DiffLine[]
+  lines: DiffLine[] | { old: number; new: number; text: string }
 }
 
 interface FileDiff {
@@ -102,19 +103,37 @@ async function gitPost(url: string, body: object): Promise<{ success?: boolean }
   })
 }
 
-function buildHunkPatch(filename: string, hunk: DiffHunk, status?: string): string {
+function startDiffRead(active: React.MutableRefObject<AbortController | null>): AbortSignal {
+  active.current?.abort()
+  active.current = new AbortController()
+  return active.current.signal
+}
+
+function expandLines(lines: DiffHunk['lines']): DiffLine[] {
+  if (Array.isArray(lines)) return lines
+  let old = lines.old
+  let next = lines.new
+  return lines.text.split('\n').map(row => {
+    const content = row.slice(1)
+    if (row[0] === '+') return { type: 'add', new_num: next++, content }
+    if (row[0] === '-') return { type: 'del', old_num: old++, content }
+    return { type: 'ctx', old_num: old++, new_num: next++, content }
+  })
+}
+
+function buildHunkPatch(filename: string, hunk: DiffHunk, status: string | undefined, reverse: boolean): string {
   const oldHeader = status === 'A' ? '--- /dev/null' : `--- a/${filename}`
   const newHeader = status === 'D' ? '+++ /dev/null' : `+++ b/${filename}`
-  const lines = [
-    oldHeader,
-    newHeader,
-    hunk.header,
-    ...hunk.lines.map(line => {
-      const prefix = line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '
-      return prefix + line.content
-    }),
-  ]
-  return lines.join('\n') + '\n'
+  let header = hunk.header
+  let body = Array.isArray(hunk.lines)
+    ? hunk.lines.map(line => LINE_PREFIX[line.type] + line.content).join('\n')
+    : hunk.lines.text
+  if (reverse) {
+    header = header.replace(/@@ -(\S+) \+(\S+) @@/, '@@ -$2 +$1 @@')
+    body = body.replace(/(^|\n)([+-])/g, (_, boundary: string, prefix: string) =>
+      boundary + (prefix === '+' ? '-' : '+'))
+  }
+  return [oldHeader, newHeader, header, body, ''].join('\n')
 }
 
 export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
@@ -144,7 +163,13 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
   const [hunkDiscardConfirm, setHunkDiscardConfirm] = useState<{ filename: string; hunk: DiffHunk } | null>(null)
 
   const expansionRevision = useRef(0)
-  useEffect(() => () => { expansionRevision.current += 1 }, [isOpen, gitUrl])
+  const expandedRead = useRef<AbortController | null>(null)
+  const reviewRead = useRef<AbortController | null>(null)
+  useEffect(() => () => {
+    expansionRevision.current += 1
+    expandedRead.current?.abort()
+    reviewRead.current?.abort()
+  }, [isOpen, gitUrl])
 
   const fetchStatus = useCallback(async () => {
     const data = await gitFetch<GitStatus>(gitUrl('/api/git/status'))
@@ -188,11 +213,13 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
         } else if (discardConfirm) {
           setDiscardConfirm(null)
         } else if (reviewMode) {
+          reviewRead.current?.abort()
           setReviewMode(false)
           setSelectedCommit(null)
           setCommitDiff(null)
           setCommitDiffError(false)
         } else if (expandedFile) {
+          expandedRead.current?.abort()
           expansionRevision.current += 1
           setExpandedFile(null)
           setFileDiff(null)
@@ -210,14 +237,16 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
     const revision = ++expansionRevision.current
     const key = `${staged ? 's' : 'u'}:${file}`
     if (expandedFile === key) {
+      expandedRead.current?.abort()
       setExpandedFile(null)
       setFileDiff(null)
       return
     }
     setExpandedFile(key)
     setDiffLoading(true)
-    const data = await gitFetch<FileDiff>(
-      gitUrl(`/api/git/file-diff?file=${encodeURIComponent(file)}&staged=${staged}`)
+    const signal = startDiffRead(expandedRead)
+    const data = await fetchGitDiff<FileDiff>(
+      gitUrl(`/api/git/file-diff?file=${encodeURIComponent(file)}&staged=${staged}&view=patch`), signal,
     )
     if (revision === expansionRevision.current) {
       setFileDiff(data)
@@ -252,11 +281,10 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
       : action === 'unstage' ? '/api/git/stage-hunk'
       : '/api/git/discard-hunk')
 
-    const body = action === 'unstage'
-      ? { patch: buildHunkPatch(filename, invertHunk(hunk), fileStatus) }
-      : { patch: buildHunkPatch(filename, hunk, fileStatus) }
+    const body = { patch: buildHunkPatch(filename, hunk, fileStatus, action === 'unstage') }
 
     const revision = expansionRevision.current
+    const reviewSignal = reviewRead.current?.signal
     setActionInProgress(true)
     await gitPost(url, body)
 
@@ -264,14 +292,15 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
       if (!expandedFile || revision !== expansionRevision.current) return
       const file = expandedFile.substring(2)
       const staged = expandedFile[0] === 's'
-      const updated = await gitFetch<FileDiff>(
-        gitUrl(`/api/git/file-diff?file=${encodeURIComponent(file)}&staged=${staged}`)
+      const signal = startDiffRead(expandedRead)
+      const updated = await fetchGitDiff<FileDiff>(
+        gitUrl(`/api/git/file-diff?file=${encodeURIComponent(file)}&staged=${staged}&view=patch`), signal,
       )
       if (revision === expansionRevision.current) setFileDiff(updated)
     }
     const refreshReview = async () => {
       const nextStatus = await fetchStatus()
-      if (reviewMode && !selectedCommit) await loadReviewDiffs(nextStatus ?? status)
+      if (reviewMode && !selectedCommit && !reviewSignal?.aborted) await loadReviewDiffs(nextStatus ?? status)
     }
     await Promise.all([refreshExpanded(), refreshReview()])
     setActionInProgress(false)
@@ -306,12 +335,14 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
       staged: staged.has(f.file),
     }))
 
-    const result = await gitFetch<Record<string, FileDiff>>(gitUrl('/api/git/batch-file-diff'), {
+    const signal = startDiffRead(reviewRead)
+    const result = await fetchGitDiff<Record<string, FileDiff>>(gitUrl('/api/git/batch-file-diff'), signal, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ files: batchEntries }),
+      body: JSON.stringify({ files: batchEntries, view: 'patch' }),
     })
 
+    if (signal.aborted) return
     const diffs = new Map<string, FileDiff>()
     if (result) {
       for (const [file, diff] of Object.entries(result)) {
@@ -338,8 +369,10 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
     setCollapsedReviewFiles(new Set())
     setReviewLoading(true)
     setReviewMode(true)
-    const params = new URLSearchParams({ hash: entry.hash, context: entry.context })
-    const data = await gitFetch<DiffResult>(gitUrl(`/api/git/commit-diff?${params.toString()}`))
+    const params = new URLSearchParams({ hash: entry.hash, context: entry.context, view: 'patch' })
+    const signal = startDiffRead(reviewRead)
+    const data = await fetchGitDiff<DiffResult>(gitUrl(`/api/git/commit-diff?${params.toString()}`), signal)
+    if (signal.aborted) return
     if (data) {
       setCommitDiff(data)
       setCollapsedReviewFiles(new Set(data.files.map(file => file.filename)))
@@ -350,6 +383,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
   }
 
   const closeReviewMode = () => {
+    reviewRead.current?.abort()
     setReviewMode(false)
     setSelectedCommit(null)
     setCommitDiff(null)
@@ -719,22 +753,6 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
   )
 }
 
-function invertHunk(hunk: DiffHunk): DiffHunk {
-  const header = hunk.header.replace(
-    /@@ -(\S+) \+(\S+) @@/,
-    (_match, old_part: string, new_part: string) => `@@ -${new_part} +${old_part} @@`
-  )
-  return {
-    header,
-    lines: hunk.lines.map(l => ({
-      ...l,
-      type: l.type === 'add' ? 'del' : l.type === 'del' ? 'add' : 'ctx',
-      old_num: l.new_num,
-      new_num: l.old_num,
-    })),
-  }
-}
-
 const IconBtn: React.FC<{
   onClick: (e: React.MouseEvent) => void
   title: string
@@ -902,7 +920,7 @@ const InlineDiff: React.FC<{
 // Editing the commit message or a hunk action changes the panel controls.
 // The line cells depend only on the diff returned by Git.
 const DiffLines = React.memo(({ lines }: { lines: DiffHunk['lines'] }) => (
-  <>{lines.map((line, li) => (
+  <>{expandLines(lines).map((line, li) => (
     <tr key={li} className={LINE_BG[line.type]}>
       <td className={`pl-2 pr-1 text-right select-none w-[1%] whitespace-nowrap ${LINE_GUTTER[line.type]} opacity-50 text-[10px]`}>
         {line.old_num ?? ''}

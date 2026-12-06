@@ -1,0 +1,507 @@
+{
+  "git-entry-ref": {
+    "profile": "P2",
+    "size": "medium",
+    "actions": [
+      {
+        "name": "single",
+        "ms": 2926,
+        "loaded": true,
+        "rows": 7001
+      },
+      {
+        "name": "review",
+        "readyMs": 2657,
+        "expandedMs": 3602,
+        "rows": 7719,
+        "sha256": "d0ab0ae1d1039ba8694e65fb0183c47a77f36852364f908f76bf58285e1faf37"
+      },
+      {
+        "name": "commit",
+        "readyMs": 2418,
+        "expandedMs": 2933,
+        "rows": 3925,
+        "sha256": "4d7fbb40fe3a1647ead19069bf923052c0efae7b155afb7188d6c76e27dad7a2"
+      }
+    ],
+    "resources": [
+      {
+        "path": "/api/git/file-diff",
+        "encodedBytes": 379,
+        "decodedBytes": 1220,
+        "ms": 908.2999992370605
+      },
+      {
+        "path": "/api/git/file-diff",
+        "encodedBytes": 714,
+        "decodedBytes": 714,
+        "ms": 938.8999996185303
+      },
+      {
+        "path": "/api/git/file-diff",
+        "encodedBytes": 596,
+        "decodedBytes": 596,
+        "ms": 845.0999984741211
+      },
+      {
+        "path": "/api/git/file-diff",
+        "encodedBytes": 40,
+        "decodedBytes": 40,
+        "ms": 828
+      },
+      {
+        "path": "/api/git/file-diff",
+        "encodedBytes": 36229,
+        "decodedBytes": 492706,
+        "ms": 1976.7000007629395
+      },
+      {
+        "path": "/api/git/batch-file-diff",
+        "encodedBytes": 40603,
+        "decodedBytes": 538116,
+        "ms": 2120.7999992370605
+      },
+      {
+        "path": "/api/git/commit-diff",
+        "encodedBytes": 20852,
+        "decodedBytes": 273668,
+        "ms": 1490.1999988555908
+      }
+    ],
+    "hunks": {
+      "original": "23f853e61d2238d9a7d537e49a17abc2093046e9e5463944619f54351252afe0",
+      "staged": "b28b4ab475dceeec94e7456b9f355635749db0743c2c4172adbe6c8b8476dfcf",
+      "disk": "fa88ec4e491ba44f418ac6c022da7a4b43970d48bdb09cb5fb4cad9c4055bc65"
+    }
+  },
+  "git-entry-final": {
+    "profile": "P2",
+    "size": "medium",
+    "actions": [
+      {
+        "name": "single",
+        "ms": 2292,
+        "loaded": true,
+        "rows": 7001
+      },
+      {
+        "name": "review",
+        "readyMs": 2157,
+        "expandedMs": 3118,
+        "rows": 7719,
+        "sha256": "d0ab0ae1d1039ba8694e65fb0183c47a77f36852364f908f76bf58285e1faf37"
+      },
+      {
+        "name": "commit",
+        "readyMs": 1881,
+        "expandedMs": 2394,
+        "rows": 3925,
+        "sha256": "4d7fbb40fe3a1647ead19069bf923052c0efae7b155afb7188d6c76e27dad7a2"
+      }
+    ],
+    "resources": [
+      {
+        "path": "/api/git/file-diff",
+        "encodedBytes": 569,
+        "decodedBytes": 569,
+        "ms": 872
+      },
+      {
+        "path": "/api/git/file-diff",
+        "encodedBytes": 358,
+        "decodedBytes": 358,
+        "ms": 923.7000007629395
+      },
+      {
+        "path": "/api/git/file-diff",
+        "encodedBytes": 301,
+        "decodedBytes": 301,
+        "ms": 838.2999992370605
+      },
+      {
+        "path": "/api/git/file-diff",
+        "encodedBytes": 0,
+        "decodedBytes": 0,
+        "ms": 42
+      },
+      {
+        "path": "/api/git/file-diff",
+        "encodedBytes": 0,
+        "decodedBytes": 0,
+        "ms": 961.5
+      },
+      {
+        "path": "/api/git/file-diff",
+        "encodedBytes": 18155,
+        "decodedBytes": 214944,
+        "ms": 1408.3999996185303
+      },
+      {
+        "path": "/api/git/batch-file-diff",
+        "encodedBytes": 21079,
+        "decodedBytes": 232643,
+        "ms": 1506
+      },
+      {
+        "path": "/api/git/commit-diff",
+        "encodedBytes": 10689,
+        "decodedBytes": 118578,
+        "ms": 1167.3999996185303
+      }
+    ],
+    "cancelled": true,
+    "hunks": {
+      "original": "23f853e61d2238d9a7d537e49a17abc2093046e9e5463944619f54351252afe0",
+      "staged": "b28b4ab475dceeec94e7456b9f355635749db0743c2c4172adbe6c8b8476dfcf",
+      "disk": "fa88ec4e491ba44f418ac6c022da7a4b43970d48bdb09cb5fb4cad9c4055bc65"
+    }
+  },
+  "git-entry-wide-final": {
+    "profile": "P2",
+    "size": "wide",
+    "actions": [
+      {
+        "name": "single",
+        "ms": 39275,
+        "loaded": true,
+        "rows": 11601
+      }
+    ],
+    "resources": [
+      {
+        "path": "/api/git/file-diff",
+        "encodedBytes": 1174293,
+        "decodedBytes": 1612564,
+        "ms": 37848.39999961853
+      }
+    ]
+  },
+  "6000-file-http-ms": {
+    "7701": [
+      191.09,
+      186.54,
+      190.05,
+      188.41,
+      184.84,
+      185.62
+    ],
+    "7702": [
+      136.86,
+      203.43,
+      177.43,
+      134.07,
+      135.79,
+      139.37
+    ]
+  },
+  "pty-correct-replies": {
+    "final-burst": [
+      {
+        "port": 7721,
+        "shell": "bash",
+        "correct": 23,
+        "attempts": 32
+      },
+      {
+        "port": 7722,
+        "shell": "bash",
+        "correct": 32,
+        "attempts": 32
+      },
+      {
+        "port": 7724,
+        "shell": "zsh",
+        "correct": 32,
+        "attempts": 32
+      },
+      {
+        "port": 7723,
+        "shell": "zsh",
+        "correct": 21,
+        "attempts": 32
+      }
+    ],
+    "final-mixed": [
+      {
+        "port": 7721,
+        "shell": "bash",
+        "correct": 8,
+        "attempts": 32
+      },
+      {
+        "port": 7723,
+        "shell": "zsh",
+        "correct": 19,
+        "attempts": 32
+      },
+      {
+        "port": 7722,
+        "shell": "bash",
+        "correct": 32,
+        "attempts": 32
+      },
+      {
+        "port": 7724,
+        "shell": "zsh",
+        "correct": 32,
+        "attempts": 32
+      }
+    ],
+    "final-tmux": [
+      {
+        "port": 7721,
+        "shell": "bash",
+        "correct": 16,
+        "attempts": 16
+      },
+      {
+        "port": 7722,
+        "shell": "bash",
+        "correct": 16,
+        "attempts": 16
+      }
+    ],
+    "serial-quiet": [
+      {
+        "port": 7721,
+        "shell": "bash",
+        "tmux": false,
+        "correct": 10,
+        "attempts": 10,
+        "promptMs": [
+          24.889,
+          16.626,
+          17.72,
+          15.98,
+          16.72,
+          91.186,
+          16.03,
+          15.32,
+          15.012,
+          15.66
+        ],
+        "ackMs": [
+          29.392,
+          21.245,
+          21.311,
+          20.289,
+          21.143,
+          95.597,
+          20.319,
+          19.498,
+          19.208,
+          19.845
+        ]
+      },
+      {
+        "port": 7722,
+        "shell": "bash",
+        "tmux": false,
+        "correct": 10,
+        "attempts": 10,
+        "promptMs": [
+          13.59,
+          13.381,
+          14.674,
+          12.814,
+          14.541,
+          13.22,
+          12.931,
+          13.418,
+          12.905,
+          13.038
+        ],
+        "ackMs": [
+          17.995,
+          17.515,
+          18.352,
+          15.921,
+          17.906,
+          16.285,
+          17.098,
+          17.551,
+          17.064,
+          16.286
+        ]
+      },
+      {
+        "port": 7724,
+        "shell": "zsh",
+        "tmux": false,
+        "correct": 10,
+        "attempts": 10,
+        "promptMs": [
+          16.614,
+          14.473,
+          16.198,
+          15.437,
+          16.398,
+          14.59,
+          31.288,
+          14.392,
+          16.024,
+          15.336
+        ],
+        "ackMs": [
+          20.326,
+          19.002,
+          23.532,
+          19.524,
+          20.417,
+          17.907,
+          35.778,
+          17.977,
+          19.464,
+          18.53
+        ]
+      },
+      {
+        "port": 7723,
+        "shell": "zsh",
+        "tmux": false,
+        "correct": 10,
+        "attempts": 10,
+        "promptMs": [
+          17.408,
+          19.289,
+          18.519,
+          17.867,
+          17.306,
+          16.626,
+          18.106,
+          16.07,
+          16.587,
+          15.385
+        ],
+        "ackMs": [
+          20.846,
+          24.136,
+          22.343,
+          22.135,
+          21.067,
+          20.686,
+          22.707,
+          20.644,
+          22.75,
+          22.067
+        ]
+      },
+      {
+        "port": 7721,
+        "shell": "bash",
+        "tmux": true,
+        "correct": 16,
+        "attempts": 16,
+        "promptMs": [
+          27.648,
+          30.635,
+          34.322,
+          30.33,
+          29.363,
+          37.078,
+          32.742,
+          29.41,
+          29.722,
+          28.95,
+          30.604,
+          31.545,
+          31.078,
+          30.386,
+          30.917,
+          34.332
+        ]
+      },
+      {
+        "port": 7722,
+        "shell": "bash",
+        "tmux": true,
+        "correct": 16,
+        "attempts": 16,
+        "promptMs": [
+          28.84,
+          29.115,
+          29.212,
+          27.975,
+          28.564,
+          28.51,
+          29.804,
+          29.789,
+          28.723,
+          28.064,
+          32.677,
+          28.226,
+          27.01,
+          27.685,
+          28.788,
+          32.325
+        ]
+      }
+    ]
+  },
+  "wide-original-timeout": {
+    "last": 17231,
+    "failed": 17244,
+    "encodedPieces": 517632,
+    "reason": "net::ERR_ABORTED"
+  },
+  "webkit26.4": {
+    "shellAckMs": 720,
+    "cancelMs": 16,
+    "gzipBytes": 89329,
+    "chunks": 16,
+    "clickToVisibleMs": 12742,
+    "adds": 1100,
+    "deletes": 1100,
+    "idleAbortMs": 10489
+  },
+  "radio-cold-herdr-ack-ms": [
+    {
+      "7701": [
+        4600,
+        4396,
+        4289,
+        4326,
+        4355
+      ],
+      "7702": [
+        4943,
+        4429,
+        4361,
+        5018,
+        5089
+      ]
+    },
+    {
+      "7701": [
+        4471,
+        4188,
+        4758,
+        4324,
+        4354
+      ],
+      "7702": [
+        4440,
+        4414,
+        4277,
+        4298,
+        4407
+      ]
+    },
+    {
+      "7701": [
+        4346,
+        4406,
+        4350,
+        4961,
+        4272
+      ],
+      "7702": [
+        4629,
+        4394,
+        4497,
+        4160,
+        4367
+      ]
+    }
+  ]
+}

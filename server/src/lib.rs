@@ -17,7 +17,7 @@ use bytes::{BufMut, BytesMut};
 use chrono::Local;
 use clap::Parser;
 use futures_util::{SinkExt, Stream, StreamExt};
-use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+use portable_pty::{native_pty_system, PtySize};
 use serde::{Deserialize, Serialize};
 
 use std::{
@@ -45,6 +45,7 @@ mod config_gzip;
 mod goal_dictionary;
 mod herdr;
 mod pty_io;
+mod pty_startup;
 mod static_cache;
 mod tmux_discovery;
 pub mod transcript;
@@ -80,6 +81,7 @@ struct Cli {
 #[derive(Clone)]
 pub struct AppState {
     shell: String,
+    pty_startup: pty_startup::Startup,
     static_dir: PathBuf,
     client_tty: Arc<Mutex<Option<String>>>,
     git_contexts: Arc<Mutex<HashMap<String, String>>>,
@@ -99,6 +101,7 @@ impl AppState {
         let (herdr_event_tx, _) = broadcast::channel(256);
         Self {
             shell: shell.into(),
+            pty_startup: pty_startup::Startup::default(),
             static_dir,
             client_tty: Arc::new(Mutex::new(None)),
             git_contexts: Arc::new(Mutex::new(HashMap::new())),
@@ -977,6 +980,7 @@ async fn handle_terminal(socket: WebSocket, state: AppState, initial: Option<Ter
     tracing::info!("Terminal session: {}x{}", init_cols, init_rows);
 
     let shell = state.shell.clone();
+    let startup = state.pty_startup.clone();
     struct PtyHandles {
         reader: std::fs::File,
         writer: std::fs::File,
@@ -988,8 +992,6 @@ async fn handle_terminal(socket: WebSocket, state: AppState, initial: Option<Ter
     }
 
     let pty_result = tokio::task::spawn_blocking(move || -> Result<PtyHandles, String> {
-        let wrapper_path = "/tmp/rust_terminal_wrapper.sh";
-        write_wrapper_script(wrapper_path, &shell, &tty_file_path(), &cwd_file_path());
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -1005,7 +1007,8 @@ async fn handle_terminal(socket: WebSocket, state: AppState, initial: Option<Ter
         let (cancel, waiter) = pty_io::cancellation()
             .map_err(|error| format!("Failed to create PTY cancellation: {}", error))?;
 
-        let mut cmd = CommandBuilder::new(wrapper_path);
+        let mut cmd = startup.command(&shell, &reader, &tty_file_path(), &cwd_file_path())
+            .map_err(|e| format!("Could not prepare shell: {e}"))?;
         cmd.env("TERM", "xterm-256color");
         cmd.env_remove("TMUX");
         cmd.env_remove("TMUX_PANE");
@@ -1396,131 +1399,6 @@ fn parse_init_message(msg: Message) -> TerminalInit {
     }
 }
 
-fn write_wrapper_script(path: &str, shell: &str, tty_file: &str, cwd_file: &str) {
-    let is_zsh = shell == "zsh" || shell.ends_with("/zsh");
-    let is_bash = shell == "bash" || shell.ends_with("/bash");
-
-    if is_zsh {
-        // Set up ZDOTDIR with CWD hook
-        let zdotdir = "/tmp/rust_terminal_zdotdir";
-        let _ = std::fs::create_dir_all(zdotdir);
-
-        // Symlink user's zsh dotfiles
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
-        for f in &[".zshenv", ".zprofile", ".zlogin", ".zlogout"] {
-            let src = format!("{}/{}", home, f);
-            let dst = format!("{}/{}", zdotdir, f);
-            let _ = std::fs::remove_file(&dst);
-            if Path::new(&src).exists() {
-                let _ = std::os::unix::fs::symlink(&src, &dst);
-            }
-        }
-
-        // Write custom .zshrc
-        let zshrc = format!(
-            r#"ZDOTDIR="$HOME" source "$HOME/.zshrc" 2>/dev/null
-if [ -n "$RUST_TERMINAL_TMUX_SOCKET" ]; then
-    tmux() {{ command tmux -L "$RUST_TERMINAL_TMUX_SOCKET" "$@"; }}
-fi
-__ttyd_cwd_hook() {{ echo $PWD > {} 2>/dev/null; }}
-precmd_functions+=(__ttyd_cwd_hook)
-"#,
-            cwd_file
-        );
-        let _ = std::fs::write(format!("{}/{}", zdotdir, ".zshrc"), zshrc);
-
-        let script = format!(
-            r#"#!/bin/zsh
-unset TMUX TMUX_PANE
-__ttyd_tty=$(tty)
-printf '%s\n' "$__ttyd_tty" > {} 2>/dev/null
-printf '\033]7337;%s\033\\' "$__ttyd_tty" 2>/dev/null
-tmux_rt() {{
-    if [ -n "$RUST_TERMINAL_TMUX_SOCKET" ]; then command tmux -L "$RUST_TERMINAL_TMUX_SOCKET" "$@"; else command tmux "$@"; fi
-}}
-if tmux_rt has-session 2>/dev/null; then
-    tmux_rt set -g window-size latest 2>/dev/null
-    tmux_rt set -g history-limit 50000 2>/dev/null
-    tmux_rt set -g extended-keys always 2>/dev/null
-    tmux_rt set -g set-clipboard on 2>/dev/null
-    tmux_rt set -g allow-passthrough on 2>/dev/null
-    tmux_rt bind-key -n S-Enter send-keys -l $'\033[13;2u' 2>/dev/null
-    tmux_rt unbind -T root MouseDrag1Pane 2>/dev/null
-    tmux_rt attach
-fi
-ZDOTDIR={} exec {}
-"#,
-            tty_file, zdotdir, shell
-        );
-        let _ = std::fs::write(path, script);
-    } else if is_bash {
-        let bashrc = format!(
-            r#"[ -f "$HOME/.bashrc" ] && source "$HOME/.bashrc"
-if [ -n "$RUST_TERMINAL_TMUX_SOCKET" ]; then
-    tmux() {{ command tmux -L "$RUST_TERMINAL_TMUX_SOCKET" "$@"; }}
-fi
-__ttyd_cwd_hook() {{ echo $PWD > {} 2>/dev/null; }}
-PROMPT_COMMAND="__ttyd_cwd_hook${{PROMPT_COMMAND:+;$PROMPT_COMMAND}}"
-"#,
-            cwd_file
-        );
-        let _ = std::fs::write("/tmp/rust_terminal_bashrc", bashrc);
-
-        let script = format!(
-            r#"#!/bin/bash
-unset TMUX TMUX_PANE
-__ttyd_tty=$(tty)
-printf '%s\n' "$__ttyd_tty" > {} 2>/dev/null
-printf '\033]7337;%s\033\\' "$__ttyd_tty" 2>/dev/null
-tmux_rt() {{
-    if [ -n "$RUST_TERMINAL_TMUX_SOCKET" ]; then command tmux -L "$RUST_TERMINAL_TMUX_SOCKET" "$@"; else command tmux "$@"; fi
-}}
-if tmux_rt has-session 2>/dev/null; then
-    tmux_rt set -g window-size latest 2>/dev/null
-    tmux_rt set -g history-limit 50000 2>/dev/null
-    tmux_rt set -g extended-keys always 2>/dev/null
-    tmux_rt set -g set-clipboard on 2>/dev/null
-    tmux_rt set -g allow-passthrough on 2>/dev/null
-    tmux_rt bind-key -n S-Enter send-keys -l $'\033[13;2u' 2>/dev/null
-    tmux_rt unbind -T root MouseDrag1Pane 2>/dev/null
-    tmux_rt attach
-fi
-exec bash --rcfile /tmp/rust_terminal_bashrc
-"#,
-            tty_file
-        );
-        let _ = std::fs::write(path, script);
-    } else {
-        let script = format!(
-            r#"#!/bin/sh
-unset TMUX TMUX_PANE
-__ttyd_tty=$(tty)
-printf '%s\n' "$__ttyd_tty" > {} 2>/dev/null
-printf '\033]7337;%s\033\\' "$__ttyd_tty" 2>/dev/null
-tmux_rt() {{
-    if [ -n "$RUST_TERMINAL_TMUX_SOCKET" ]; then command tmux -L "$RUST_TERMINAL_TMUX_SOCKET" "$@"; else command tmux "$@"; fi
-}}
-if tmux_rt has-session 2>/dev/null; then
-    tmux_rt set -g window-size latest 2>/dev/null
-    tmux_rt set -g history-limit 50000 2>/dev/null
-    tmux_rt set -g extended-keys always 2>/dev/null
-    tmux_rt set -g set-clipboard on 2>/dev/null
-    tmux_rt set -g allow-passthrough on 2>/dev/null
-    tmux_rt bind-key -n S-Enter send-keys -l $'\033[13;2u' 2>/dev/null
-    tmux_rt unbind -T root MouseDrag1Pane 2>/dev/null
-    tmux_rt attach
-fi
-exec {}
-"#,
-            tty_file, shell
-        );
-        let _ = std::fs::write(path, script);
-    }
-
-    // Make executable
-    let _ = StdCommand::new("chmod").arg("+x").arg(path).output();
-}
-
 #[derive(Deserialize)]
 struct InitMessage {
     #[serde(default)]
@@ -1884,14 +1762,14 @@ fn get_changed_files(git_root: &str) -> Vec<ChangedFile> {
         .collect()
 }
 
-fn parse_unified_diff(raw: &str, changed_files: &[ChangedFile]) -> DiffResult {
+fn parse_unified_diff(raw: &str, changed_files: &[ChangedFile], compact: bool) -> DiffResult {
     let mut files: Vec<DiffFile> = Vec::new();
     let mut total_additions: i64 = 0;
     let mut total_deletions: i64 = 0;
 
     let mut current_filename = String::new();
     let mut current_hunks: Vec<DiffHunk> = Vec::new();
-    let mut current_lines: Vec<DiffLine> = Vec::new();
+    let mut current_lines = DiffLines::new(compact);
     let mut current_header = String::new();
     let mut file_adds: i64 = 0;
     let mut file_dels: i64 = 0;
@@ -1899,30 +1777,34 @@ fn parse_unified_diff(raw: &str, changed_files: &[ChangedFile]) -> DiffResult {
     let mut new_line: i64 = 0;
     let mut is_binary = false;
 
+    // Single-file reads already know the status. For a whole commit, index
+    // names once; duplicate names use the first status, as in git's output.
+    let mut statuses = HashMap::new();
+    if changed_files.len() > 1 {
+        for file in changed_files {
+            statuses
+                .entry(file.filename.as_str())
+                .or_insert(file.status.as_str());
+        }
+    }
+
     let flush_file = |filename: &str,
                       hunks: &mut Vec<DiffHunk>,
-                      lines: &mut Vec<DiffLine>,
+                      lines: &mut DiffLines,
                       header: &str,
                       adds: i64,
                       dels: i64,
                       binary: bool,
-                      files: &mut Vec<DiffFile>,
-                      changed: &[ChangedFile]| {
-        if !lines.is_empty() {
-            hunks.push(DiffHunk {
-                header: header.to_string(),
-                lines: std::mem::take(lines),
-            });
-        }
+                      files: &mut Vec<DiffFile>| {
+        lines.finish(header, hunks);
         if !filename.is_empty() {
-            let status = changed
-                .iter()
-                .find(|c| c.filename == filename)
-                .map(|c| c.status.clone())
-                .unwrap_or_else(|| "M".to_string());
+            let status = match changed_files {
+                [file] if file.filename == filename => file.status.as_str(),
+                _ => statuses.get(filename).copied().unwrap_or("M"),
+            };
             files.push(DiffFile {
                 filename: filename.to_string(),
-                status,
+                status: status.to_string(),
                 binary,
                 additions: adds,
                 deletions: dels,
@@ -1944,13 +1826,11 @@ fn parse_unified_diff(raw: &str, changed_files: &[ChangedFile]) -> DiffResult {
                 file_dels,
                 is_binary,
                 &mut files,
-                changed_files,
             );
             total_additions += file_adds;
             total_deletions += file_dels;
             current_filename = rest.to_string();
             current_hunks = Vec::new();
-            current_lines = Vec::new();
             current_header = String::new();
             file_adds = 0;
             file_dels = 0;
@@ -1965,13 +1845,11 @@ fn parse_unified_diff(raw: &str, changed_files: &[ChangedFile]) -> DiffResult {
                 file_dels,
                 is_binary,
                 &mut files,
-                changed_files,
             );
             total_additions += file_adds;
             total_deletions += file_dels;
             current_filename = String::new();
             current_hunks = Vec::new();
-            current_lines = Vec::new();
             current_header = String::new();
             file_adds = 0;
             file_dels = 0;
@@ -1985,57 +1863,35 @@ fn parse_unified_diff(raw: &str, changed_files: &[ChangedFile]) -> DiffResult {
         } else if line.starts_with("Binary files") {
             is_binary = true;
         } else if line.starts_with("@@ ") {
-            if !current_lines.is_empty() {
-                current_hunks.push(DiffHunk {
-                    header: current_header.clone(),
-                    lines: std::mem::take(&mut current_lines),
-                });
-            }
+            current_lines.finish(&current_header, &mut current_hunks);
             current_header = line.to_string();
             // Parse @@ -old_start,old_count +new_start,new_count @@
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 3 {
-                old_line = parts[1]
+            let mut parts = line.split_whitespace().skip(1);
+            if let (Some(old), Some(new)) = (parts.next(), parts.next()) {
+                old_line = old
                     .trim_start_matches('-')
                     .split(',')
                     .next()
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(1);
-                new_line = parts[2]
+                new_line = new
                     .trim_start_matches('+')
                     .split(',')
                     .next()
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(1);
             }
-        } else if let Some(content) = line.strip_prefix('+') {
-            file_adds += 1;
-            current_lines.push(DiffLine {
-                line_type: "add",
-                old_num: None,
-                new_num: Some(new_line),
-                content: content.to_string(),
-            });
-            new_line += 1;
-        } else if let Some(content) = line.strip_prefix('-') {
-            file_dels += 1;
-            current_lines.push(DiffLine {
-                line_type: "del",
-                old_num: Some(old_line),
-                new_num: None,
-                content: content.to_string(),
-            });
-            old_line += 1;
         } else {
-            let content = line.strip_prefix(' ').unwrap_or(line);
-            current_lines.push(DiffLine {
-                line_type: "ctx",
-                old_num: Some(old_line),
-                new_num: Some(new_line),
-                content: content.to_string(),
-            });
-            old_line += 1;
-            new_line += 1;
+            let (kind, content) = match line.as_bytes().first() {
+                Some(b'+') => ("add", &line[1..]),
+                Some(b'-') => ("del", &line[1..]),
+                _ => ("ctx", line.strip_prefix(' ').unwrap_or(line)),
+            };
+            current_lines.push(kind, old_line, new_line, content);
+            file_adds += i64::from(kind == "add");
+            file_dels += i64::from(kind == "del");
+            old_line += i64::from(kind != "add");
+            new_line += i64::from(kind != "del");
         }
     }
 
@@ -2048,7 +1904,6 @@ fn parse_unified_diff(raw: &str, changed_files: &[ChangedFile]) -> DiffResult {
         file_dels,
         is_binary,
         &mut files,
-        changed_files,
     );
     total_additions += file_adds;
     total_deletions += file_dels;
@@ -2112,7 +1967,7 @@ fn get_files_diff(git_root: &str) -> DiffResult {
 
     let mut changed_files = get_changed_files(git_root);
     changed_files.extend(untracked_changed);
-    parse_unified_diff(&combined, &changed_files)
+    parse_unified_diff(&combined, &changed_files, false)
 }
 
 // ─── GET /api/diff ─────────────────────────────────────────────────────────
@@ -2609,6 +2464,7 @@ async fn api_git_log(
 
 #[derive(Deserialize)]
 struct CommitDiffQuery {
+    view: Option<String>,
     hash: String,
     context: Option<String>,
     #[serde(flatten)]
@@ -2627,7 +2483,7 @@ async fn api_git_commit_diff(
         );
     }
 
-    let outcome = tokio::task::spawn_blocking(move || -> Result<DiffResult, ApiError> {
+    let outcome = tokio::task::spawn_blocking(move || -> Result<Response, ApiError> {
         let git_root = if let Some(context) = query.context.as_deref() {
             get_git_context(&state, context).ok_or_else(|| {
                 (
@@ -2709,12 +2565,16 @@ async fn api_git_commit_diff(
             )
         })?;
 
-        Ok(parse_unified_diff(&raw, &changed_files))
+        Ok(json_response(&parse_unified_diff(
+            &raw,
+            &changed_files,
+            query.view.as_deref() == Some("patch"),
+        )))
     })
     .await;
 
     match outcome {
-        Ok(Ok(diff)) => json_response(&diff),
+        Ok(Ok(response)) => response,
         Ok(Err((status, code, msg))) => json_error(&code, &msg, status),
         Err(_) => json_error(
             "internal_error",
@@ -2728,6 +2588,7 @@ async fn api_git_commit_diff(
 
 #[derive(Deserialize)]
 struct FileDiffQuery {
+    view: Option<String>,
     file: String,
     staged: Option<bool>,
     #[serde(flatten)]
@@ -2753,6 +2614,7 @@ async fn api_git_file_diff(
             query.file,
             query.staged.unwrap_or(false),
             None,
+            query.view.as_deref() == Some("patch"),
         ))
         .into_response())
     })
@@ -2773,6 +2635,7 @@ async fn api_git_file_diff(
 
 #[derive(Deserialize)]
 struct BatchFileDiffRequest {
+    view: Option<String>,
     files: Vec<BatchFileDiffEntry>,
 }
 
@@ -2787,6 +2650,7 @@ async fn api_git_batch_file_diff(
     Query(target): Query<TerminalTargetQuery>,
     Json(body): Json<BatchFileDiffRequest>,
 ) -> Response {
+    let compact = body.view.as_deref() == Some("patch");
     let slots = state.review_slots.clone();
     let Ok(permit) = slots.clone().acquire_owned().await else {
         return json_error("internal_error", "Review queue closed", StatusCode::INTERNAL_SERVER_ERROR);
@@ -2821,7 +2685,7 @@ async fn api_git_batch_file_diff(
                     // Cancellation of the HTTP request must not release an active worker's slot.
                     let _permit = permit;
                     let file = entry.file;
-                    let diff = read_file_diff(&root, file.clone(), entry.staged, tracked);
+                    let diff = read_file_diff(&root, file.clone(), entry.staged, tracked, compact);
                     (file, diff)
                 })
                 .await
@@ -2902,7 +2766,13 @@ fn batch_tracking_status(root: &str, files: &[BatchFileDiffEntry]) -> HashMap<St
         .collect()
 }
 
-fn read_file_diff(root: &str, file: String, staged: bool, tracked: Option<bool>) -> FileDiffBody {
+fn read_file_diff(
+    root: &str,
+    file: String,
+    staged: bool,
+    tracked: Option<bool>,
+    compact: bool,
+) -> FileDiffBody {
     let (raw, status) = if staged {
         (
             run_cmd_in("git", &["diff", "--cached", "-U3", "--", &file], root).unwrap_or_default(),
@@ -2922,7 +2792,7 @@ fn read_file_diff(root: &str, file: String, staged: bool, tracked: Option<bool>)
         status: status.into(),
         filename: file,
     };
-    match parse_unified_diff(&raw, &[changed])
+    match parse_unified_diff(&raw, &[changed], compact)
         .files
         .into_iter()
         .next()
@@ -6227,10 +6097,71 @@ struct DiffLine {
     content: String,
 }
 
+// The browser expands line numbers only for visible hunks. Other API clients
+// retain the per-line representation unless they explicitly request the patch.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum DiffLines {
+    Rows(Vec<DiffLine>),
+    Patch { old: i64, new: i64, text: String },
+}
+
+impl DiffLines {
+    fn new(compact: bool) -> Self {
+        if compact {
+            Self::Patch {
+                old: 0,
+                new: 0,
+                text: String::new(),
+            }
+        } else {
+            Self::Rows(Vec::new())
+        }
+    }
+
+    fn push(&mut self, kind: &'static str, old_num: i64, new_num: i64, content: &str) {
+        match self {
+            Self::Rows(lines) => lines.push(DiffLine {
+                line_type: kind,
+                old_num: (kind != "add").then_some(old_num),
+                new_num: (kind != "del").then_some(new_num),
+                content: content.into(),
+            }),
+            Self::Patch { old, new, text } => {
+                if text.is_empty() {
+                    *old = old_num;
+                    *new = new_num;
+                } else {
+                    text.push('\n');
+                }
+                text.push(match kind {
+                    "add" => '+',
+                    "del" => '-',
+                    _ => ' ',
+                });
+                text.push_str(content);
+            }
+        }
+    }
+
+    fn finish(&mut self, header: &str, hunks: &mut Vec<DiffHunk>) {
+        match self {
+            Self::Rows(lines) if lines.is_empty() => return,
+            Self::Patch { text, .. } if text.is_empty() => return,
+            _ => {}
+        }
+        let next = Self::new(matches!(self, Self::Patch { .. }));
+        hunks.push(DiffHunk {
+            header: header.into(),
+            lines: std::mem::replace(self, next),
+        });
+    }
+}
+
 #[derive(Serialize)]
 struct DiffHunk {
     header: String,
-    lines: Vec<DiffLine>,
+    lines: DiffLines,
 }
 
 #[derive(Serialize)]
@@ -6682,8 +6613,49 @@ mod tests {
     // ─── parse_unified_diff ───────────────────────────────────────────────
 
     #[test]
+    fn compact_hunks_preserve_legacy_rows_and_file_metadata() {
+        let raw = concat!(
+            "--- a/a.txt\n+++ b/a.txt\n@@ -10,3 +20,3 @@ section\n",
+            " context\n-old\n+中文🙂 \"test\"\n \n",
+            "@@ -40,0 +50,2 @@\n+\n++literal plus\n",
+            "\\ No newline at end of file\n",
+            "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+new\n",
+            "--- a/deleted.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n",
+            "--- a/binary\n+++ b/binary\nBinary files a/binary and b/binary differ\n",
+        );
+        let changed = [ChangedFile {
+            filename: "new.txt".into(),
+            status: "A".into(),
+        }];
+        let legacy = serde_json::to_value(parse_unified_diff(raw, &changed, false)).unwrap();
+        let mut compact = serde_json::to_value(parse_unified_diff(raw, &changed, true)).unwrap();
+        for file in compact["files"].as_array_mut().unwrap() {
+            for hunk in file["hunks"].as_array_mut().unwrap() {
+                let patch = &hunk["lines"];
+                let mut old = patch["old"].as_i64().unwrap();
+                let mut new = patch["new"].as_i64().unwrap();
+                let rows: Vec<_> = patch["text"].as_str().unwrap().split('\n').map(|row| {
+                    let (prefix, content) = row.split_at(1);
+                    let value = match prefix {
+                        "+" => serde_json::json!({"type": "add", "new_num": new, "content": content}),
+                        "-" => serde_json::json!({"type": "del", "old_num": old, "content": content}),
+                        " " => serde_json::json!({"type": "ctx", "old_num": old, "new_num": new, "content": content}),
+                        _ => panic!("unexpected diff prefix"),
+                    };
+                    old += i64::from(prefix != "+");
+                    new += i64::from(prefix != "-");
+                    value
+                }).collect();
+                hunk["lines"] = rows.into();
+            }
+        }
+        assert_eq!(legacy["files"].as_array().unwrap().len(), 4);
+        assert_eq!(compact, legacy);
+    }
+
+    #[test]
     fn test_parse_unified_diff_empty() {
-        let result = parse_unified_diff("", &[]);
+        let result = parse_unified_diff("", &[], false);
         assert!(result.files.is_empty());
         assert_eq!(result.summary.total_files, 0);
         assert_eq!(result.summary.total_additions, 0);
@@ -6705,7 +6677,7 @@ mod tests {
             status: "M".to_string(),
             filename: "foo.txt".to_string(),
         }];
-        let result = parse_unified_diff(raw, &changed);
+        let result = parse_unified_diff(raw, &changed, false);
         assert_eq!(result.files.len(), 1);
         assert_eq!(result.files[0].filename, "foo.txt");
         assert_eq!(result.files[0].status, "M");
@@ -6729,7 +6701,7 @@ mod tests {
             status: "A".to_string(),
             filename: "new.txt".to_string(),
         }];
-        let result = parse_unified_diff(raw, &changed);
+        let result = parse_unified_diff(raw, &changed, false);
         assert_eq!(result.files.len(), 1);
         assert_eq!(result.files[0].filename, "new.txt");
         assert_eq!(result.files[0].additions, 2);
@@ -6761,7 +6733,7 @@ mod tests {
                 filename: "b.txt".to_string(),
             },
         ];
-        let result = parse_unified_diff(raw, &changed);
+        let result = parse_unified_diff(raw, &changed, false);
         assert_eq!(result.files.len(), 2);
         assert_eq!(result.summary.total_additions, 2);
         assert_eq!(result.summary.total_deletions, 1);
@@ -6776,7 +6748,7 @@ mod tests {
             status: "M".to_string(),
             filename: "img.png".to_string(),
         }];
-        let result = parse_unified_diff(raw, &changed);
+        let result = parse_unified_diff(raw, &changed, false);
         assert_eq!(
             result.files.len(),
             0,
@@ -6786,7 +6758,7 @@ mod tests {
                                --- a/img.png\n\
                                +++ b/img.png\n\
                                Binary files a/img.png and b/img.png differ\n";
-        let result2 = parse_unified_diff(raw_with_marker, &changed);
+        let result2 = parse_unified_diff(raw_with_marker, &changed, false);
         assert_eq!(result2.files.len(), 1);
         assert!(result2.files[0].binary);
     }
@@ -6800,7 +6772,7 @@ mod tests {
                    -a\n\
                    +b\n";
         let changed: Vec<ChangedFile> = vec![];
-        let result = parse_unified_diff(raw, &changed);
+        let result = parse_unified_diff(raw, &changed, false);
         assert_eq!(result.files[0].status, "M");
     }
 
@@ -6816,7 +6788,7 @@ mod tests {
             status: "D".to_string(),
             filename: "foo.txt".to_string(),
         }];
-        let result = parse_unified_diff(raw, &changed);
+        let result = parse_unified_diff(raw, &changed, false);
         assert_eq!(result.files[0].status, "D");
     }
 
@@ -6834,8 +6806,10 @@ mod tests {
             status: "M".to_string(),
             filename: "foo.txt".to_string(),
         }];
-        let result = parse_unified_diff(raw, &changed);
-        let lines = &result.files[0].hunks[0].lines;
+        let result = parse_unified_diff(raw, &changed, false);
+        let DiffLines::Rows(lines) = &result.files[0].hunks[0].lines else {
+            panic!("expected expanded lines")
+        };
         assert_eq!(lines[0].line_type, "ctx");
         assert_eq!(lines[0].old_num, Some(10));
         assert_eq!(lines[0].new_num, Some(10));
@@ -6865,7 +6839,7 @@ mod tests {
             status: "M".to_string(),
             filename: "foo.txt".to_string(),
         }];
-        let result = parse_unified_diff(raw, &changed);
+        let result = parse_unified_diff(raw, &changed, false);
         assert_eq!(result.files.len(), 1);
         assert_eq!(result.files[0].hunks.len(), 2);
         assert_eq!(result.files[0].additions, 2);
