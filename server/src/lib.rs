@@ -234,7 +234,10 @@ fn build_router_with_cache(state: AppState, static_cache: static_cache::StaticCa
         .route("/api/git/log", get(api_git_log))
         .route("/api/git/commit-diff", get(api_git_commit_diff))
         .route("/api/git/file-diff", get(api_git_file_diff))
-        .route("/api/git/batch-file-diff", post(api_git_batch_file_diff))
+        .route(
+            "/api/git/batch-file-diff",
+            post(api_git_batch_file_diff).layer(tower_http::decompression::RequestDecompressionLayer::new()),
+        )
         .route("/api/tmux/list", get(api_tmux_list))
         .route("/api/tmux/page-up", get(api_tmux_page_up))
         .route("/api/tmux/capture-pane", get(api_tmux_capture_pane))
@@ -2184,6 +2187,8 @@ struct StatusFile<'a> {
 struct GitStatusResponse<'a> {
     #[serde(rename = "hunkEncoding")]
     hunk_encoding: &'static str,
+    #[serde(rename = "reviewEncoding")]
+    review_encoding: &'static str,
     staged: Vec<StatusFile<'a>>,
     unstaged: Vec<StatusFile<'a>>,
     branch: String,
@@ -2285,6 +2290,7 @@ async fn api_git_status(
         git_json(
             &GitStatusResponse {
                 hunk_encoding: "gzip",
+                review_encoding: "gzip",
                 staged,
                 unstaged,
                 branch: metadata.branch,
@@ -2775,9 +2781,8 @@ async fn api_git_batch_file_diff(
             )
         }
     };
-    // Deliver results in request order so duplicate keys retain last-entry semantics.
-    let mut reads = futures_util::stream::iter(files)
-        .map(|entry| {
+    let mut reads = futures_util::stream::iter(files.into_iter().enumerate())
+        .map(|(index, entry)| {
             let tracked = tracked.get(&entry.file).copied();
             let root = root.clone();
             let slots = slots.clone();
@@ -2788,14 +2793,14 @@ async fn api_git_batch_file_diff(
                     let _permit = permit;
                     let file = entry.file;
                     let diff = read_file_diff(&root, file.clone(), entry.staged, tracked, compact);
-                    (file, diff)
+                    (file, IndexedFileDiff { index, diff })
                 })
                 .await
                 .map_err(|_| ())
             }
         })
-        .buffered(REVIEW_CONCURRENCY);
-    let mut results = std::collections::BTreeMap::new();
+        .buffer_unordered(REVIEW_CONCURRENCY);
+    let mut results = std::collections::BTreeMap::<String, IndexedFileDiff>::new();
     while let Some(result) = reads.next().await {
         let Ok((file, diff)) = result else {
             return json_error(
@@ -2804,7 +2809,10 @@ async fn api_git_batch_file_diff(
                 StatusCode::INTERNAL_SERVER_ERROR,
             );
         };
-        results.insert(file, diff);
+        // A slow earlier read must neither idle other workers nor replace a later duplicate.
+        if results.get(&file).is_none_or(|previous| previous.index < diff.index) {
+            results.insert(file, diff);
+        }
     }
     match tokio::task::spawn_blocking(move || Json(results).into_response()).await {
         Ok(response) => response,
@@ -2819,6 +2827,14 @@ async fn api_git_batch_file_diff(
 const REVIEW_CONCURRENCY: usize = 4;
 
 #[derive(Serialize)]
+#[serde(transparent)]
+struct IndexedFileDiff {
+    #[serde(skip)]
+    index: usize,
+    diff: FileDiffBody,
+}
+
+#[derive(Serialize)]
 #[serde(untagged)]
 enum FileDiffBody {
     File(DiffFile),
@@ -2829,9 +2845,8 @@ enum FileDiffBody {
     },
 }
 
-// One index scan covers ordinary unstaged paths in a large review. Only exact
-// matches (or an entirely empty result) are conclusive. Git resolves directory,
-// case-folding and pathspec ambiguities through the original per-file lookup.
+// An empty Git result proves every requested path in that group is untracked.
+// Recheck unresolved names together when tracked and untracked files are mixed.
 fn batch_tracking_status(root: &str, files: &[BatchFileDiffEntry]) -> HashMap<String, bool> {
     let names: Vec<_> = files
         .iter()
@@ -2848,24 +2863,34 @@ fn batch_tracking_status(root: &str, files: &[BatchFileDiffEntry]) -> HashMap<St
     if names.len() < REVIEW_CONCURRENCY {
         return HashMap::new();
     }
-    let mut args = vec!["ls-files", "-z", "--"];
-    args.extend_from_slice(&names);
-    let Ok(output) = run_cmd_in("git", &args, root) else {
+    let scan = |paths: &[&str]| {
+        let mut args = vec!["ls-files", "-z", "--"];
+        args.extend_from_slice(paths);
+        run_cmd_in("git", &args, root)
+    };
+    let Ok(output) = scan(&names) else {
         return HashMap::new();
     };
+    if output.is_empty() {
+        return names.into_iter().map(|name| (name.to_owned(), false)).collect();
+    }
     let matches: HashSet<_> = output.split_terminator('\0').collect();
-    names
-        .into_iter()
-        .filter_map(|name| {
-            if matches.contains(name) {
-                Some((name.to_owned(), true))
-            } else if matches.is_empty() {
-                Some((name.to_owned(), false))
-            } else {
-                None
-            }
-        })
-        .collect()
+    let mut tracked = HashMap::new();
+    let mut unresolved = Vec::new();
+    for name in names {
+        if matches.contains(name) {
+            tracked.insert(name.to_owned(), true);
+        } else {
+            unresolved.push(name);
+        }
+    }
+    // Directory and case-folded matches still need Git's individual pathspec resolution.
+    if !tracked.is_empty() && unresolved.len() >= REVIEW_CONCURRENCY
+        && scan(&unresolved).is_ok_and(|output| output.is_empty())
+    {
+        tracked.extend(unresolved.into_iter().map(|name| (name.to_owned(), false)));
+    }
+    tracked
 }
 
 fn read_file_diff(

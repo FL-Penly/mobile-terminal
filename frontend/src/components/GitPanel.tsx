@@ -14,6 +14,7 @@ interface StatusFile {
 
 interface GitStatus {
   hunkEncoding?: string
+  reviewEncoding?: string
   staged: StatusFile[]
   unstaged: StatusFile[]
   branch: string
@@ -349,19 +350,15 @@ const GitPanelContent: React.FC<GitPanelProps & { commitMsg: string; setCommitMs
   const loadReviewDiffs = useCallback(async (snapshot: GitStatus | null) => {
     if (!snapshot) return
     setReviewLoading(true)
-    const allFiles = [...snapshot.unstaged, ...snapshot.staged]
-    const staged = new Set(snapshot.staged.map(entry => entry.file))
-    const uniqueFiles = [...new Map(allFiles.map(f => [f.file, f])).values()]
-    const batchEntries = uniqueFiles.map(f => ({
-      file: f.file,
-      staged: staged.has(f.file),
-    }))
+    const sources = new Map<string, boolean>()
+    for (const { file } of snapshot.unstaged) sources.set(file, false)
+    for (const { file } of snapshot.staged) sources.set(file, true)
+    const batchEntries = Array.from(sources, ([file, staged]) => ({ file, staged }))
 
     const signal = startDiffRead(reviewRead)
     const result = await fetchGitDiff<Record<string, FileDiff>>(gitUrl('/api/git/batch-file-diff'), signal, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ files: batchEntries, view: 'patch' }),
+      json: JSON.stringify({ files: batchEntries, view: 'patch' }),
+      acceptsGzip: snapshot.reviewEncoding === 'gzip',
     })
 
     if (signal.aborted) return

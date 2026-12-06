@@ -12,6 +12,31 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('reviews each path in first-seen order and prefers its staged version', async () => {
+  const row = (file: string) => ({ file, status: 'M' })
+  let review: unknown
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+    const route = url.split('?')[0]
+    if (route === '/api/git/status') return Response.json({
+      branch: 'main', hunkEncoding: 'gzip',
+      unstaged: ['c', 'both', 'a'].map(row), staged: ['b', 'both'].map(row),
+    })
+    if (route === '/api/git/log') return Response.json([])
+    if (route === '/api/git/batch-file-diff' && typeof init.body === 'string') {
+      review = JSON.parse(init.body)
+      return Response.json({})
+    }
+    throw new Error('Unexpected request ' + url)
+  }))
+  render(<GitPanel isOpen onClose={() => {}} />)
+  const button = await screen.findByRole('button', { name: 'Review All' })
+  await act(async () => { fireEvent.click(button) })
+  expect(review).toEqual({ files: [
+    { file: 'c', staged: false }, { file: 'both', staged: true },
+    { file: 'a', staged: false }, { file: 'b', staged: true },
+  ], view: 'patch' })
+})
+
 it('keeps the selected diff text when a hunk action refreshes the table', async () => {
   const literal = '<note>&amp; " 🧪\t中文 e\u0301 \u202Eabc\u202C\rtext'
   const original = [`-${literal}`, '+', ' trailing space ']

@@ -1,17 +1,21 @@
 import { requestSignal } from './network-quality'
 
+function fetchUpload(url: string, options: RequestInit, timeoutMs: number) {
+  return fetch(url, { ...options, signal: requestSignal(timeoutMs) })
+}
+
 // Fetch has no upload progress event. Budget for the actual wire bytes on
 // a slow uplink, and keep the original deadline for small edits.
 export async function sendJsonUpload(
   url: string, json: string, method: 'POST' | 'PATCH', headers: Record<string, string>,
-  acceptsGzip: boolean, baseTimeout: number,
+  acceptsGzip: boolean, baseTimeout: number, fetchWithBudget = fetchUpload,
 ): Promise<Response> {
   const plain = new Blob([json])
   const body = acceptsGzip ? await smallerGzip(plain) ?? json : json
-  const send = (data: string | Blob) => fetch(url, {
-    method, body: data, signal: uploadSignal(baseTimeout, typeof data === 'string' ? plain.size : data.size),
+  const send = (data: string | Blob) => fetchWithBudget(url, {
+    method, body: data,
     headers: typeof data === 'string' ? headers : { ...headers, 'Content-Encoding': 'gzip' },
-  })
+  }, uploadTimeout(baseTimeout, typeof data === 'string' ? plain.size : data.size))
   const response = await send(body)
   if (typeof body !== 'string') {
     // A service can be replaced after it advertised gzip. Retry only when
@@ -34,5 +38,9 @@ export async function smallerGzip(plain: Blob): Promise<Blob | null> {
 }
 
 export function uploadSignal(baseTimeout: number, bytes: number): AbortSignal {
-  return requestSignal(baseTimeout + (bytes >= 4096 ? Math.ceil(bytes / 8192 * 1000) : 0))
+  return requestSignal(uploadTimeout(baseTimeout, bytes))
+}
+
+function uploadTimeout(baseTimeout: number, bytes: number) {
+  return baseTimeout + (bytes >= 4096 ? Math.ceil(bytes / 8192 * 1000) : 0)
 }

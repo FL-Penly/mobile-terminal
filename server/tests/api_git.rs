@@ -198,6 +198,7 @@ async fn git_status_returns_branch_and_porcelain_breakdown() {
     assert_status(&resp, StatusCode::OK);
     let body = body_json(resp).await;
     assert_eq!(body["hunkEncoding"], "gzip");
+    assert_eq!(body["reviewEncoding"], "gzip");
     assert_eq!(body["branch"], "main");
     let staged = body["staged"].as_array().unwrap();
     let unstaged = body["unstaged"].as_array().unwrap();
@@ -244,6 +245,37 @@ async fn git_status_validates_the_current_body_and_omits_tags_for_tiny_lists() {
     assert_eq!(clean.status(), StatusCode::OK);
     assert!(!clean.headers().contains_key("etag"));
     assert_eq!(body_json(clean).await["unstaged"], json!([]));
+}
+
+#[tokio::test]
+#[serial]
+async fn compressed_review_lists_match_plain_and_enforce_the_decoded_limit() {
+    use axum::{body::Body, http::Request};
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::Write;
+    use tower::ServiceExt;
+
+    let repo = TestRepo::new();
+    repo.write("new-中文.txt", "review\n");
+    let app = test_app();
+    let path = "/api/git/batch-file-diff";
+    let files = json!({"files":[{"file":"new-中文.txt","staged":false}],"view":"patch"});
+    let post = |value| {
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+        gzip.write_all(&serde_json::to_vec(&value).unwrap()).unwrap();
+        let req = Request::post(path)
+            .header("Content-Type", "application/json")
+            .header("Content-Encoding", "gzip")
+            .body(Body::from(gzip.finish().unwrap())).unwrap();
+        app.clone().oneshot(req)
+    };
+    let response = post(files.clone()).await.unwrap();
+    assert_status(&response, StatusCode::OK);
+    let compressed = body_json(response).await;
+    assert_eq!(compressed["new-中文.txt"]["additions"], 1);
+    assert_eq!(compressed, body_json(send_post_json(app.clone(), path, files).await).await);
+    let huge = json!({"files":[{"file":"a".repeat(2 * 1024 * 1024), "staged":false}]});
+    assert_status(&post(huge).await.unwrap(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 #[tokio::test]
@@ -587,6 +619,8 @@ async fn large_reviews_preserve_git_pathspecs_and_untracked_files() {
     for names in [
         &["plain", "sub/a", "sub/b", "with space", "sub", "sub/*", "new-one"][..],
         &["new-one", "new-two", "new-three", "new-four"][..],
+        &["plain", "new-one", "new-two", "new-three", "new-four"][..],
+        &["plain", "sub", "sub/../plain", "new-one", "new-two", "new-three", "new-four"][..],
     ] {
         let files: Vec<_> = names.iter().map(|name| json!({"file": name, "staged": false})).collect();
         let batch = body_json(send_post_json(app.clone(), "/api/git/batch-file-diff", json!({"files":files})).await).await;
