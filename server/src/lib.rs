@@ -1032,6 +1032,7 @@ async fn handle_terminal(
 
     let shell = state.shell.clone();
     let startup = state.pty_startup.clone();
+    let tmux_snapshot = state.tmux_snapshot.clone();
     struct PtyHandles {
         reader: std::fs::File,
         writer: std::fs::File,
@@ -1065,8 +1066,9 @@ async fn handle_terminal(
 
         let restore = restore_session.as_deref().filter(|name| !name.is_empty())
             .map(TmuxRestore::lookup).unwrap_or(TmuxRestore::Probe);
+        let batch_settings = tmux_snapshot.lock().is_ok_and(|snapshot| snapshot.data.batch_settings);
         let mut cmd = startup
-            .command(&shell, &reader, &tty_file_path(), &cwd_file_path(), &restore)
+            .command(&shell, &reader, &tty_file_path(), &cwd_file_path(), &restore, batch_settings)
             .map_err(|e| format!("Could not prepare shell: {e}"))?;
         cmd.env("TERM", "xterm-256color");
         cmd.env_remove("TMUX");
@@ -1760,15 +1762,18 @@ struct TmuxClientPane {
 }
 
 fn tmux_client_pane(tty: &str) -> Option<TmuxClientPane> {
+    let output = tmux_client_fields(tty, "#{client_tty} #{alternate_on} #{client_session}:#{pane_current_path}!")?;
+    parse_tmux_client_pane(tty, &output)
+}
+
+fn tmux_client_fields(tty: &str, fields: &str) -> Option<String> {
     // The PTY device is the only value interpolated into a tmux format.
     // list-clients binds the fields to one client even if a session is named like its tty.
     if !tty.starts_with("/dev/") || !tty.bytes().all(|c| c.is_ascii_alphanumeric() || b"/._-+".contains(&c)) {
         return None;
     }
-    let fields = "#{client_tty} #{alternate_on} #{client_session}:#{pane_current_path}!";
     let query = format!("#{{?#{{==:#{{client_tty}},{tty}}},{fields},}}");
-    let output = run_cmd("tmux", &["list-clients", "-F", &query]).ok()?;
-    parse_tmux_client_pane(tty, &output)
+    run_cmd("tmux", &["list-clients", "-F", &query]).ok()
 }
 
 fn parse_tmux_client_pane(tty: &str, output: &str) -> Option<TmuxClientPane> {
@@ -3075,12 +3080,7 @@ fn apply_patch(git_root: &str, patch: &str, args: &[&str]) -> Result<String, Str
         .write_all(patch.as_bytes())
         .map_err(|e| e.to_string())?;
 
-    let output = child.wait_with_output().map_err(|e| e.to_string())?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-    }
+    command_text(child.wait_with_output().map_err(|e| e.to_string())?)
 }
 
 // ─── Tmux Operations ──────────────────────────────────────────────────────
@@ -4129,53 +4129,72 @@ async fn api_tmux_pane_mode(
 
 // ─── GET /api/tmux/capture-pane ────────────────────────────────────────────
 
+struct TmuxHistoryTarget {
+    pane: String,
+    height: u64,
+    history: u64,
+}
+
+fn parse_tmux_history_target(tty: &str, output: &str) -> Option<TmuxHistoryTarget> {
+    let mut fields = output.trim_matches('\n').split(' ');
+    let client = fields.next()?;
+    let pane = fields.next()?;
+    let id = pane.strip_prefix('%')?;
+    let height: u32 = fields.next()?.parse().ok()?;
+    let history: u32 = fields.next()?.parse().ok()?;
+    if client != tty || id.is_empty() || !id.bytes().all(|c| c.is_ascii_digit())
+        || height == 0 || fields.next().is_some()
+    {
+        return None;
+    }
+    Some(TmuxHistoryTarget { pane: pane.to_owned(), height: height.into(), history: history.into() })
+}
+
+fn tmux_history_target(state: &AppState, requested: Option<String>) -> Result<TmuxHistoryTarget, ApiError> {
+    let tty = get_effective_client_tty(state, requested).ok_or_else(|| (
+        StatusCode::BAD_REQUEST, "no_tty".into(), "No client TTY available".into(),
+    ))?;
+    tmux_client_fields(&tty, "#{client_tty} #{pane_id} #{pane_height} #{history_size}")
+        .and_then(|output| parse_tmux_history_target(&tty, &output))
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, "no_session".into(), "No tmux session found".into()))
+}
+
+fn tmux_capture_failed(message: String) -> ApiError {
+    (StatusCode::INTERNAL_SERVER_ERROR, "capture_failed".into(), message)
+}
+
+fn tmux_history_response(content: &str, page: Option<(u64, u64)>) -> Response {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct History<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cursor: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        has_more: Option<bool>,
+        lines: Vec<&'a str>,
+    }
+    // Serialize directly from the captured buffer on the existing blocking worker.
+    Json(History {
+        lines: content.lines().map(str::trim_end).collect(),
+        cursor: page.map(|(cursor, _)| cursor),
+        has_more: page.map(|(cursor, total)| cursor < total),
+    }).into_response()
+}
+
 async fn api_tmux_capture_pane(
     axum::extract::State(state): axum::extract::State<AppState>,
     Query(query): Query<TmuxQuery>,
 ) -> Response {
-    let outcome = tokio::task::spawn_blocking(move || -> Result<String, ApiError> {
-        let client_tty = match get_effective_client_tty(&state, query.client_tty) {
-            Some(t) => t,
-            None => {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    "no_tty".into(),
-                    "No client TTY available".into(),
-                ));
-            }
-        };
-        let session = match get_current_tmux_session(Some(&client_tty)) {
-            Some(s) => s,
-            None => {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    "no_session".into(),
-                    "No tmux session found".into(),
-                ));
-            }
-        };
-        let target = format!("{}:", session);
-        run_cmd("tmux", &["capture-pane", "-t", &target, "-pJS", "-"]).map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "capture_failed".into(),
-                e,
-            )
-        })
-    })
-    .await;
-
+    let outcome = tokio::task::spawn_blocking(move || -> Result<Response, ApiError> {
+        let target = tmux_history_target(&state, query.client_tty)?;
+        let content = run_cmd("tmux", &["capture-pane", "-t", &target.pane, "-pJS", "-"])
+            .map_err(tmux_capture_failed)?;
+        Ok(tmux_history_response(&content, None))
+    }).await;
     match outcome {
-        Ok(Ok(content)) => {
-            let lines: Vec<&str> = content.lines().map(str::trim_end).collect();
-            Json(serde_json::json!({ "lines": lines })).into_response()
-        }
+        Ok(Ok(response)) => response,
         Ok(Err((status, code, msg))) => json_error(&code, &msg, status),
-        Err(e) => json_error(
-            "task_failed",
-            &format!("{}", e),
-            StatusCode::INTERNAL_SERVER_ERROR,
-        ),
+        Err(e) => json_error("task_failed", &e.to_string(), StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
 
@@ -4196,87 +4215,27 @@ async fn api_tmux_page_up(
     Query(query): Query<PageUpQuery>,
 ) -> Response {
     let before = query.before.unwrap_or(0);
-    let outcome =
-        tokio::task::spawn_blocking(move || -> Result<(Vec<String>, u64, u64), ApiError> {
-            let client_tty = get_effective_client_tty(&state, query.client_tty).ok_or((
-                StatusCode::BAD_REQUEST,
-                "no_tty".to_string(),
-                "No client TTY available".to_string(),
-            ))?;
-            let session = get_current_tmux_session(Some(&client_tty)).ok_or((
-                StatusCode::BAD_REQUEST,
-                "no_session".to_string(),
-                "No tmux session found".to_string(),
-            ))?;
-            let target = format!("{}:", session);
-            let capture_failed = |e: String| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "capture_failed".to_string(),
-                    e,
-                )
-            };
-            let info = run_cmd(
-                "tmux",
-                &[
-                    "display-message",
-                    "-t",
-                    &target,
-                    "-p",
-                    "#{pane_height} #{history_size}",
-                ],
-            )
-            .map_err(capture_failed)?;
-            let parts: Vec<&str> = info.trim().split(' ').collect();
-            let height: u64 = parts.first().and_then(|s| s.parse().ok()).unwrap_or(40);
-            let history: u64 = parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-            let total = history + height;
-
-            let Some((start, end)) = tmux_page_range(history, height, before) else {
-                return Ok((Vec::new(), total, total));
-            };
-            let start = start.to_string();
-            let end = end.to_string();
-            let content = run_cmd(
-                "tmux",
-                &[
-                    "capture-pane",
-                    "-t",
-                    &target,
-                    "-pJ",
-                    "-S",
-                    &start,
-                    "-E",
-                    &end,
-                ],
-            )
-            .map_err(capture_failed)?;
-            let lines = content
-                .lines()
-                .map(|line| line.trim_end().to_string())
-                .collect();
-            let loaded = if before == 0 {
-                total.min(TMUX_RECENT_ROWS)
-            } else {
-                (before + HISTORY_PAGE_ROWS).min(total)
-            };
-            Ok((lines, loaded, total))
-        })
-        .await;
-
+    let outcome = tokio::task::spawn_blocking(move || -> Result<Response, ApiError> {
+        // One sample binds the geometry and target to the same pane even if focus later moves.
+        let target = tmux_history_target(&state, query.client_tty)?;
+        let total = target.history + target.height;
+        let Some((start, end)) = tmux_page_range(target.history, target.height, before) else {
+            return Ok(tmux_history_response("", Some((total, total))));
+        };
+        let content = run_cmd("tmux", &[
+            "capture-pane", "-t", &target.pane, "-pJ", "-S", &start.to_string(), "-E", &end.to_string(),
+        ]).map_err(tmux_capture_failed)?;
+        let loaded = if before == 0 {
+            total.min(TMUX_RECENT_ROWS)
+        } else {
+            (before + HISTORY_PAGE_ROWS).min(total)
+        };
+        Ok(tmux_history_response(&content, Some((loaded, total))))
+    }).await;
     match outcome {
-        Ok(Ok((lines, cursor, total))) => Json(serde_json::json!({
-            "lines": lines,
-            "cursor": cursor,
-            "hasMore": cursor < total,
-        }))
-        .into_response(),
+        Ok(Ok(response)) => response,
         Ok(Err((status, code, msg))) => json_error(&code, &msg, status),
-        Err(e) => json_error(
-            "task_failed",
-            &format!("{}", e),
-            StatusCode::INTERNAL_SERVER_ERROR,
-        ),
+        Err(e) => json_error("task_failed", &e.to_string(), StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
 
@@ -6436,6 +6395,16 @@ struct DiffResult {
 // SUBPROCESS HELPERS
 // ═══════════════════════════════════════════════════════════════════════════
 
+fn command_text(output: std::process::Output) -> Result<String, String> {
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    // A full capture or Git diff can span megabytes. Keep its stdout allocation
+    // when already valid UTF-8, preserving lossy decoding for other byte streams.
+    Ok(String::from_utf8(output.stdout)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
+}
+
 fn run_cmd(cmd: &str, args: &[&str]) -> Result<String, String> {
     let mut command = StdCommand::new(cmd);
     if cmd == "tmux" {
@@ -6445,21 +6414,11 @@ fn run_cmd(cmd: &str, args: &[&str]) -> Result<String, String> {
             }
         }
     }
-    match command
+    command
         .args(args)
         .env_remove("TMUX")
         .env_remove("TMUX_PANE")
-        .output()
-    {
-        Ok(output) => {
-            if output.status.success() {
-                Ok(String::from_utf8_lossy(&output.stdout).to_string())
-            } else {
-                Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-            }
-        }
-        Err(e) => Err(e.to_string()),
-    }
+        .output().map_err(|error| error.to_string()).and_then(command_text)
 }
 
 fn find_owned_tmux_clients(wrapper_pid: u32) -> Vec<String> {
@@ -6550,22 +6509,12 @@ fn tmux_supports_display_popup() -> bool {
 }
 
 fn run_cmd_in(cmd: &str, args: &[&str], cwd: &str) -> Result<String, String> {
-    match StdCommand::new(cmd)
+    StdCommand::new(cmd)
         .args(args)
         .current_dir(cwd)
         .env_remove("TMUX")
         .env_remove("TMUX_PANE")
-        .output()
-    {
-        Ok(output) => {
-            if output.status.success() {
-                Ok(String::from_utf8_lossy(&output.stdout).to_string())
-            } else {
-                Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-            }
-        }
-        Err(e) => Err(e.to_string()),
-    }
+        .output().map_err(|error| error.to_string()).and_then(command_text)
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -7388,6 +7337,24 @@ mod tests {
     }
 
     #[test]
+    fn command_text_preserves_lossy_stdout_and_trimmed_command_errors() {
+        use std::os::unix::process::ExitStatusExt;
+        let output = |status, stdout: &[u8], stderr: &[u8]| std::process::Output {
+            status: std::process::ExitStatus::from_raw(status),
+            stdout: stdout.to_vec(),
+            stderr: stderr.to_vec(),
+        };
+        let bytes = b" \xf0\x9f\xa6\x80\0\n";
+        let valid = output(0, bytes, b"ignored");
+        let allocation = valid.stdout.as_ptr();
+        let text = command_text(valid).unwrap();
+        assert_eq!(text.as_bytes(), bytes);
+        assert_eq!(text.as_ptr(), allocation);
+        assert_eq!(command_text(output(0, b"\xffA\x80 ", b"")).unwrap(), "�A� ");
+        assert_eq!(command_text(output(256, b"ignored", b" \xff failure\n")), Err("� failure".into()));
+    }
+
+    #[test]
     fn resolve_tmux_selection_by_literal_full_name() {
         let listing = "client /dev/pts/1\n$0 default\n$1 $0\n$2 similar-name\n$3  unicode 测试 \n";
         assert_eq!(tmux_session_id(listing, "$0"), Some("$1"));
@@ -7460,6 +7427,18 @@ mod tests {
         let changed = read(Some(&tag)).await.unwrap();
         assert_eq!(changed.status(), StatusCode::OK);
         assert_ne!(changed.headers()[header::ETAG].to_str().unwrap(), tag);
+    }
+
+    #[test]
+    fn history_geometry_belongs_to_one_exact_tty_and_pane() {
+        let tty = "/dev/pts/12";
+        let target = parse_tmux_history_target(tty, "\n/dev/pts/12 %2 31 8000\n\n").unwrap();
+        assert_eq!((target.pane.as_str(), target.height, target.history), ("%2", 31, 8000));
+        for row in ["/dev/pts/1 %2 31 8000", "/dev/pts/12 $2 31 8000",
+                    "/dev/pts/12 %x 31 8000", "/dev/pts/12 %2 0 8000",
+                    "/dev/pts/12 %2 31 ", "/dev/pts/12 %2 31 8000 extra"] {
+            assert!(parse_tmux_history_target(tty, row).is_none(), "{row}");
+        }
     }
 
     #[test]

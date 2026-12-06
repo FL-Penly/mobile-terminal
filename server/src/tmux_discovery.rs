@@ -41,6 +41,8 @@ pub struct ProjectGroup {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoverySnapshot {
+    #[serde(skip)]
+    pub batch_settings: bool,
     pub sessions: Vec<TmuxSession>,
     pub scanned_at: u64,
     pub project_groups: Vec<ProjectGroup>,
@@ -120,7 +122,7 @@ fn scan_with_socket(
     socket: Option<&str>,
 ) -> Result<DiscoverySnapshot, String> {
     let format = format!(
-        "#{{session_name}}{s}#{{window_active}}{s}#{{pane_active}}{s}#{{pane_current_path}}{s}#{{pane_current_command}}{s}#{{session_windows}}{s}#{{session_attached}}{s}#{{session_activity}}",
+        "#{{version}} #{{session_name}}{s}#{{window_active}}{s}#{{pane_active}}{s}#{{pane_current_path}}{s}#{{pane_current_command}}{s}#{{session_windows}}{s}#{{session_attached}}{s}#{{session_activity}}",
         s = FIELD_SEPARATOR
     );
     // Session formats resolve pane fields against each session's current window
@@ -143,11 +145,7 @@ fn tmux_output(socket: Option<&str>, args: &[&str]) -> Result<String, String> {
         .args(args)
         .output()
         .map_err(|error| error.to_string())?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
-    }
+    super::command_text(output)
 }
 
 fn resolve_git_root(path: &str) -> Option<String> {
@@ -180,7 +178,8 @@ fn parse_active_panes(output: &str) -> Vec<ActivePane> {
     output
         .lines()
         .filter_map(|line| {
-            let fields: Vec<&str> = line.split(FIELD_SEPARATOR).collect();
+            let (_, row) = line.split_once(' ')?;
+            let fields: Vec<&str> = row.split(FIELD_SEPARATOR).collect();
             if fields.len() != 8 || fields[1] != "1" || fields[2] != "1" || fields[3].is_empty() {
                 return None;
             }
@@ -205,6 +204,16 @@ fn build_snapshot<F>(
 where
     F: FnMut(&str) -> Option<String>,
 {
+    // The server version is the same for every row. Unknown servers keep
+    // the original startup sequence until a later scan identifies them.
+    let batch_settings = output
+        .lines()
+        .next()
+        .and_then(|line| line.split_once(' '))
+        .and_then(|(version, _)| version.strip_prefix("3."))
+        .and_then(|minor| minor.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|minor| minor.parse::<u32>().ok())
+        .is_some_and(|minor| minor >= 2);
     let panes = parse_active_panes(output);
     let mut groups: HashMap<String, Vec<DiscoveredSession>> = HashMap::new();
     let mut other_sessions = Vec::new();
@@ -265,6 +274,7 @@ where
     project_groups.sort_by(|a, b| a.project_root.cmp(&b.project_root));
 
     DiscoverySnapshot {
+        batch_settings,
         sessions,
         scanned_at: SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -283,7 +293,26 @@ mod tests {
     use tempfile::TempDir;
 
     fn row(fields: [&str; 8]) -> String {
-        fields.join(FIELD_SEPARATOR)
+        format!("3.5a {}", fields.join(FIELD_SEPARATOR))
+    }
+
+    #[test]
+    fn startup_batch_hint_requires_a_known_server_with_stdin_format_support() {
+        for (version, expected) in [
+            ("2.9a", false),
+            ("3.0a", false),
+            ("3.1c", false),
+            ("3.2", true),
+            ("3.10a", true),
+            ("unknown", false),
+            ("", false),
+        ] {
+            let row = format!("{version} {}", ["session", "1", "1", "/tmp", "bash", "1", "0", "1"].join(FIELD_SEPARATOR));
+            let snapshot =
+                build_snapshot(&row, &mut GitRootCache::default(), Instant::now(), |_| None);
+            assert_eq!(snapshot.batch_settings, expected, "{version}");
+            assert_eq!(snapshot.sessions.len(), 1);
+        }
     }
 
     #[test]

@@ -1,0 +1,1711 @@
+{
+  "baseCommit": "b87bb18aa6f4b19a17925272f76f48c43915df32",
+  "browserColumns": [
+    "pair",
+    "side",
+    "readableMs",
+    "navigationToRemoteAckMs",
+    "keyToRemoteAckMs"
+  ],
+  "browser": {
+    "macLoopback": {
+      "summary": {
+        "readableMs": {
+          "medianMs": [
+            151.5,
+            140.2
+          ],
+          "pairedMedianDifferenceMs": -14.35,
+          "pairedMedianBootstrap95Ms": [
+            -18.4,
+            -10.0
+          ]
+        },
+        "navigationToRemoteAckMs": {
+          "medianMs": [
+            190.95,
+            185.7
+          ],
+          "pairedMedianDifferenceMs": -10.6,
+          "pairedMedianBootstrap95Ms": [
+            -36.1,
+            -2.2
+          ]
+        },
+        "keyToRemoteAckMs": {
+          "medianMs": [
+            37.8,
+            39.0
+          ],
+          "pairedMedianDifferenceMs": -3.15,
+          "pairedMedianBootstrap95Ms": [
+            -16.4,
+            8.6
+          ]
+        }
+      },
+      "rows": [
+        [
+          0.0,
+          "base",
+          158.1,
+          196.2,
+          35.6
+        ],
+        [
+          0.0,
+          "candidate",
+          140.1,
+          156.6,
+          15.0
+        ],
+        [
+          1.0,
+          "candidate",
+          135.9,
+          185.3,
+          47.9
+        ],
+        [
+          1.0,
+          "base",
+          148.2,
+          189.0,
+          39.3
+        ],
+        [
+          2.0,
+          "base",
+          155.7,
+          189.6,
+          32.5
+        ],
+        [
+          2.0,
+          "candidate",
+          150.2,
+          191.5,
+          39.3
+        ],
+        [
+          3.0,
+          "candidate",
+          128.3,
+          152.2,
+          22.3
+        ],
+        [
+          3.0,
+          "base",
+          146.9,
+          188.3,
+          40.0
+        ],
+        [
+          4.0,
+          "base",
+          160.2,
+          190.9,
+          29.2
+        ],
+        [
+          4.0,
+          "candidate",
+          124.8,
+          150.8,
+          24.4
+        ],
+        [
+          5.0,
+          "candidate",
+          163.2,
+          207.0,
+          42.3
+        ],
+        [
+          5.0,
+          "base",
+          190.3,
+          224.4,
+          32.7
+        ],
+        [
+          6.0,
+          "base",
+          166.3,
+          199.1,
+          31.4
+        ],
+        [
+          6.0,
+          "candidate",
+          139.5,
+          156.0,
+          15.0
+        ],
+        [
+          7.0,
+          "candidate",
+          138.6,
+          156.5,
+          16.4
+        ],
+        [
+          7.0,
+          "base",
+          152.4,
+          193.3,
+          39.6
+        ],
+        [
+          8.0,
+          "base",
+          158.5,
+          191.0,
+          29.3
+        ],
+        [
+          8.0,
+          "candidate",
+          124.7,
+          173.4,
+          47.4
+        ],
+        [
+          9.0,
+          "candidate",
+          140.6,
+          188.1,
+          46.0
+        ],
+        [
+          9.0,
+          "base",
+          159.0,
+          178.9,
+          17.4
+        ],
+        [
+          10.0,
+          "base",
+          154.4,
+          187.3,
+          31.5
+        ],
+        [
+          10.0,
+          "candidate",
+          144.4,
+          193.7,
+          47.8
+        ],
+        [
+          11.0,
+          "candidate",
+          128.1,
+          153.7,
+          23.9
+        ],
+        [
+          11.0,
+          "base",
+          141.5,
+          192.6,
+          49.8
+        ],
+        [
+          12.0,
+          "base",
+          149.6,
+          189.3,
+          38.2
+        ],
+        [
+          12.0,
+          "candidate",
+          144.8,
+          160.8,
+          14.3
+        ],
+        [
+          13.0,
+          "candidate",
+          131.6,
+          153.5,
+          20.3
+        ],
+        [
+          13.0,
+          "base",
+          173.4,
+          205.9,
+          31.1
+        ],
+        [
+          14.0,
+          "base",
+          141.5,
+          188.8,
+          45.9
+        ],
+        [
+          14.0,
+          "candidate",
+          126.6,
+          153.3,
+          25.1
+        ],
+        [
+          15.0,
+          "candidate",
+          149.0,
+          189.1,
+          38.7
+        ],
+        [
+          15.0,
+          "base",
+          146.9,
+          188.6,
+          40.2
+        ],
+        [
+          16.0,
+          "base",
+          147.4,
+          191.4,
+          42.6
+        ],
+        [
+          16.0,
+          "candidate",
+          158.0,
+          193.0,
+          33.4
+        ],
+        [
+          17.0,
+          "candidate",
+          145.4,
+          194.4,
+          47.5
+        ],
+        [
+          17.0,
+          "base",
+          165.3,
+          197.0,
+          30.3
+        ],
+        [
+          18.0,
+          "base",
+          146.0,
+          186.0,
+          38.6
+        ],
+        [
+          18.0,
+          "candidate",
+          152.3,
+          193.9,
+          40.2
+        ],
+        [
+          19.0,
+          "candidate",
+          140.5,
+          186.1,
+          44.1
+        ],
+        [
+          19.0,
+          "base",
+          147.9,
+          189.9,
+          40.3
+        ],
+        [
+          20.0,
+          "base",
+          150.6,
+          189.6,
+          37.4
+        ],
+        [
+          20.0,
+          "candidate",
+          138.8,
+          187.5,
+          47.2
+        ],
+        [
+          21.0,
+          "candidate",
+          147.4,
+          190.6,
+          41.6
+        ],
+        [
+          21.0,
+          "base",
+          143.4,
+          192.8,
+          48.0
+        ],
+        [
+          22.0,
+          "base",
+          142.5,
+          195.8,
+          51.9
+        ],
+        [
+          22.0,
+          "candidate",
+          127.4,
+          152.9,
+          24.0
+        ],
+        [
+          23.0,
+          "candidate",
+          140.3,
+          189.5,
+          47.7
+        ],
+        [
+          23.0,
+          "base",
+          157.7,
+          192.3,
+          33.2
+        ]
+      ]
+    },
+    "linuxLanConcurrent": {
+      "summary": {
+        "readableMs": {
+          "medianMs": [
+            254.45,
+            246.5
+          ],
+          "pairedMedianDifferenceMs": -11.5,
+          "pairedMedianBootstrap95Ms": [
+            -26.0,
+            4.8
+          ]
+        },
+        "navigationToRemoteAckMs": {
+          "medianMs": [
+            279.05,
+            273.55
+          ],
+          "pairedMedianDifferenceMs": -7.45,
+          "pairedMedianBootstrap95Ms": [
+            -23.9,
+            9.9
+          ]
+        },
+        "keyToRemoteAckMs": {
+          "medianMs": [
+            21.1,
+            23.3
+          ],
+          "pairedMedianDifferenceMs": 4.35,
+          "pairedMedianBootstrap95Ms": [
+            0.4,
+            9.8
+          ]
+        }
+      },
+      "rows": [
+        [
+          0.0,
+          "base",
+          230.2,
+          262.2,
+          22.7
+        ],
+        [
+          0.0,
+          "candidate",
+          225.3,
+          252.8,
+          19.7
+        ],
+        [
+          1.0,
+          "candidate",
+          229.3,
+          256.3,
+          22.1
+        ],
+        [
+          1.0,
+          "base",
+          240.7,
+          287.4,
+          40.9
+        ],
+        [
+          2.0,
+          "base",
+          270.8,
+          288.6,
+          12.2
+        ],
+        [
+          2.0,
+          "candidate",
+          236.8,
+          264.7,
+          22.0
+        ],
+        [
+          3.0,
+          "candidate",
+          271.4,
+          315.1,
+          35.5
+        ],
+        [
+          3.0,
+          "base",
+          297.4,
+          325.9,
+          23.3
+        ],
+        [
+          4.0,
+          "base",
+          288.2,
+          313.5,
+          16.8
+        ],
+        [
+          4.0,
+          "candidate",
+          272.1,
+          315.4,
+          35.6
+        ],
+        [
+          5.0,
+          "candidate",
+          231.4,
+          261.9,
+          22.3
+        ],
+        [
+          5.0,
+          "base",
+          270.8,
+          297.0,
+          21.9
+        ],
+        [
+          6.0,
+          "base",
+          249.8,
+          279.6,
+          23.0
+        ],
+        [
+          6.0,
+          "candidate",
+          284.1,
+          346.6,
+          52.9
+        ],
+        [
+          7.0,
+          "candidate",
+          225.4,
+          253.0,
+          19.3
+        ],
+        [
+          7.0,
+          "base",
+          265.3,
+          285.0,
+          11.3
+        ],
+        [
+          8.0,
+          "base",
+          317.9,
+          346.7,
+          12.1
+        ],
+        [
+          8.0,
+          "candidate",
+          338.2,
+          364.8,
+          18.6
+        ],
+        [
+          9.0,
+          "candidate",
+          275.1,
+          315.5,
+          35.6
+        ],
+        [
+          9.0,
+          "base",
+          356.3,
+          404.0,
+          26.8
+        ],
+        [
+          10.0,
+          "base",
+          466.6,
+          528.2,
+          40.5
+        ],
+        [
+          10.0,
+          "candidate",
+          395.8,
+          434.7,
+          29.1
+        ],
+        [
+          11.0,
+          "candidate",
+          291.3,
+          320.2,
+          23.1
+        ],
+        [
+          11.0,
+          "base",
+          237.0,
+          254.6,
+          10.5
+        ],
+        [
+          12.0,
+          "base",
+          233.0,
+          263.6,
+          23.8
+        ],
+        [
+          12.0,
+          "candidate",
+          248.3,
+          273.5,
+          18.2
+        ],
+        [
+          13.0,
+          "candidate",
+          237.1,
+          254.9,
+          13.6
+        ],
+        [
+          13.0,
+          "base",
+          243.9,
+          260.2,
+          12.2
+        ],
+        [
+          14.0,
+          "base",
+          238.1,
+          276.6,
+          32.9
+        ],
+        [
+          14.0,
+          "candidate",
+          229.6,
+          259.8,
+          23.3
+        ],
+        [
+          15.0,
+          "candidate",
+          290.4,
+          307.2,
+          11.3
+        ],
+        [
+          15.0,
+          "base",
+          235.5,
+          259.8,
+          18.3
+        ],
+        [
+          16.0,
+          "base",
+          267.0,
+          278.5,
+          7.8
+        ],
+        [
+          16.0,
+          "candidate",
+          292.7,
+          342.2,
+          40.0
+        ],
+        [
+          17.0,
+          "candidate",
+          247.5,
+          273.6,
+          18.4
+        ],
+        [
+          17.0,
+          "base",
+          259.1,
+          276.6,
+          13.2
+        ],
+        [
+          18.0,
+          "base",
+          240.7,
+          267.3,
+          20.3
+        ],
+        [
+          18.0,
+          "candidate",
+          245.5,
+          281.6,
+          23.7
+        ],
+        [
+          19.0,
+          "candidate",
+          223.6,
+          260.9,
+          29.6
+        ],
+        [
+          19.0,
+          "base",
+          242.5,
+          267.7,
+          17.6
+        ],
+        [
+          20.0,
+          "base",
+          276.8,
+          310.2,
+          27.3
+        ],
+        [
+          20.0,
+          "candidate",
+          228.6,
+          264.8,
+          30.8
+        ],
+        [
+          21.0,
+          "candidate",
+          228.2,
+          258.0,
+          25.3
+        ],
+        [
+          21.0,
+          "base",
+          246.5,
+          266.1,
+          13.6
+        ],
+        [
+          22.0,
+          "base",
+          229.7,
+          262.3,
+          22.3
+        ],
+        [
+          22.0,
+          "candidate",
+          261.5,
+          289.7,
+          23.3
+        ],
+        [
+          23.0,
+          "candidate",
+          239.5,
+          271.1,
+          26.6
+        ],
+        [
+          23.0,
+          "base",
+          266.3,
+          313.5,
+          42.9
+        ]
+      ]
+    },
+    "linuxLan": {
+      "summary": {
+        "readableMs": {
+          "medianMs": [
+            223.25,
+            213.45
+          ],
+          "pairedMedianDifferenceMs": -7.5,
+          "pairedMedianBootstrap95Ms": [
+            -11.5,
+            -2.1
+          ]
+        },
+        "navigationToRemoteAckMs": {
+          "medianMs": [
+            253.2,
+            243.25
+          ],
+          "pairedMedianDifferenceMs": -8.15,
+          "pairedMedianBootstrap95Ms": [
+            -11.4,
+            -5.0
+          ]
+        },
+        "keyToRemoteAckMs": {
+          "medianMs": [
+            24.55,
+            23.8
+          ],
+          "pairedMedianDifferenceMs": 0.5,
+          "pairedMedianBootstrap95Ms": [
+            -2.15,
+            3.4
+          ]
+        }
+      },
+      "rows": [
+        [
+          0.0,
+          "base",
+          219.0,
+          235.6,
+          10.8
+        ],
+        [
+          0.0,
+          "candidate",
+          223.9,
+          250.3,
+          19.8
+        ],
+        [
+          1.0,
+          "candidate",
+          205.6,
+          234.4,
+          22.5
+        ],
+        [
+          1.0,
+          "base",
+          256.2,
+          272.1,
+          12.0
+        ],
+        [
+          2.0,
+          "base",
+          239.4,
+          270.0,
+          25.6
+        ],
+        [
+          2.0,
+          "candidate",
+          213.5,
+          242.5,
+          24.5
+        ],
+        [
+          3.0,
+          "candidate",
+          223.6,
+          252.8,
+          22.3
+        ],
+        [
+          3.0,
+          "base",
+          240.4,
+          264.2,
+          19.3
+        ],
+        [
+          4.0,
+          "base",
+          233.1,
+          258.5,
+          17.9
+        ],
+        [
+          4.0,
+          "candidate",
+          222.2,
+          242.7,
+          14.6
+        ],
+        [
+          5.0,
+          "candidate",
+          218.9,
+          246.3,
+          22.3
+        ],
+        [
+          5.0,
+          "base",
+          218.1,
+          249.3,
+          24.8
+        ],
+        [
+          6.0,
+          "base",
+          226.3,
+          256.4,
+          24.6
+        ],
+        [
+          6.0,
+          "candidate",
+          219.1,
+          247.7,
+          24.6
+        ],
+        [
+          7.0,
+          "candidate",
+          226.7,
+          255.1,
+          23.8
+        ],
+        [
+          7.0,
+          "base",
+          211.3,
+          237.9,
+          19.5
+        ],
+        [
+          8.0,
+          "base",
+          221.4,
+          250.2,
+          23.6
+        ],
+        [
+          8.0,
+          "candidate",
+          210.9,
+          251.5,
+          32.7
+        ],
+        [
+          9.0,
+          "candidate",
+          216.1,
+          246.7,
+          24.3
+        ],
+        [
+          9.0,
+          "base",
+          228.2,
+          260.7,
+          28.9
+        ],
+        [
+          10.0,
+          "base",
+          214.7,
+          259.1,
+          40.3
+        ],
+        [
+          10.0,
+          "candidate",
+          212.3,
+          243.8,
+          25.4
+        ],
+        [
+          11.0,
+          "candidate",
+          210.4,
+          238.4,
+          20.8
+        ],
+        [
+          11.0,
+          "base",
+          232.6,
+          249.3,
+          12.4
+        ],
+        [
+          12.0,
+          "base",
+          225.1,
+          244.5,
+          15.1
+        ],
+        [
+          12.0,
+          "candidate",
+          211.1,
+          241.7,
+          26.8
+        ],
+        [
+          13.0,
+          "candidate",
+          211.1,
+          241.0,
+          25.9
+        ],
+        [
+          13.0,
+          "base",
+          225.7,
+          255.4,
+          24.7
+        ],
+        [
+          14.0,
+          "base",
+          226.0,
+          247.3,
+          15.3
+        ],
+        [
+          14.0,
+          "candidate",
+          229.9,
+          260.1,
+          26.1
+        ],
+        [
+          15.0,
+          "candidate",
+          221.4,
+          251.9,
+          25.6
+        ],
+        [
+          15.0,
+          "base",
+          214.7,
+          243.7,
+          25.1
+        ],
+        [
+          16.0,
+          "base",
+          216.6,
+          262.2,
+          41.6
+        ],
+        [
+          16.0,
+          "candidate",
+          215.0,
+          244.5,
+          20.6
+        ],
+        [
+          17.0,
+          "candidate",
+          224.1,
+          251.4,
+          21.8
+        ],
+        [
+          17.0,
+          "base",
+          219.6,
+          258.7,
+          32.8
+        ],
+        [
+          18.0,
+          "base",
+          228.2,
+          254.3,
+          20.2
+        ],
+        [
+          18.0,
+          "candidate",
+          216.4,
+          246.2,
+          23.4
+        ],
+        [
+          19.0,
+          "candidate",
+          211.1,
+          254.1,
+          33.5
+        ],
+        [
+          19.0,
+          "base",
+          230.0,
+          260.4,
+          25.8
+        ],
+        [
+          20.0,
+          "base",
+          219.9,
+          247.9,
+          22.5
+        ],
+        [
+          20.0,
+          "candidate",
+          210.3,
+          237.2,
+          20.3
+        ],
+        [
+          21.0,
+          "candidate",
+          211.9,
+          242.1,
+          23.8
+        ],
+        [
+          21.0,
+          "base",
+          206.3,
+          236.9,
+          25.9
+        ],
+        [
+          22.0,
+          "base",
+          216.2,
+          262.0,
+          41.0
+        ],
+        [
+          22.0,
+          "candidate",
+          210.8,
+          238.0,
+          20.4
+        ],
+        [
+          23.0,
+          "candidate",
+          206.0,
+          236.7,
+          26.5
+        ],
+        [
+          23.0,
+          "base",
+          229.7,
+          256.8,
+          23.1
+        ],
+        [
+          24.0,
+          "base",
+          236.4,
+          263.6,
+          21.0
+        ],
+        [
+          24.0,
+          "candidate",
+          209.2,
+          238.3,
+          21.7
+        ],
+        [
+          25.0,
+          "candidate",
+          213.4,
+          241.6,
+          21.6
+        ],
+        [
+          25.0,
+          "base",
+          217.5,
+          247.6,
+          26.1
+        ],
+        [
+          26.0,
+          "base",
+          212.0,
+          252.1,
+          35.4
+        ],
+        [
+          26.0,
+          "candidate",
+          214.4,
+          242.7,
+          23.9
+        ],
+        [
+          27.0,
+          "candidate",
+          209.5,
+          241.5,
+          28.1
+        ],
+        [
+          27.0,
+          "base",
+          217.3,
+          249.7,
+          28.5
+        ],
+        [
+          28.0,
+          "base",
+          219.6,
+          246.1,
+          18.6
+        ],
+        [
+          28.0,
+          "candidate",
+          208.4,
+          239.1,
+          26.8
+        ],
+        [
+          29.0,
+          "candidate",
+          210.8,
+          239.6,
+          21.1
+        ],
+        [
+          29.0,
+          "base",
+          215.0,
+          244.5,
+          24.5
+        ],
+        [
+          30.0,
+          "base",
+          225.1,
+          254.6,
+          25.0
+        ],
+        [
+          30.0,
+          "candidate",
+          224.0,
+          253.6,
+          25.5
+        ],
+        [
+          31.0,
+          "candidate",
+          223.6,
+          254.0,
+          23.3
+        ],
+        [
+          31.0,
+          "base",
+          225.7,
+          243.6,
+          13.8
+        ]
+      ]
+    },
+    "linuxP2": {
+      "summary": {
+        "readableMs": {
+          "medianMs": [
+            8455,
+            8441.9
+          ],
+          "pairedMedianDifferenceMs": -12.4,
+          "pairedMedianBootstrap95Ms": [
+            -19.4,
+            27.6
+          ]
+        },
+        "navigationToRemoteAckMs": {
+          "medianMs": [
+            9285.7,
+            9272.8
+          ],
+          "pairedMedianDifferenceMs": 0.8,
+          "pairedMedianBootstrap95Ms": [
+            -27.6,
+            40.8
+          ]
+        },
+        "keyToRemoteAckMs": {
+          "medianMs": [
+            824.3,
+            821.7
+          ],
+          "pairedMedianDifferenceMs": 2.2,
+          "pairedMedianBootstrap95Ms": [
+            -15.8,
+            14.3
+          ]
+        }
+      },
+      "rows": [
+        [
+          0.0,
+          "base",
+          8474.1,
+          9288.1,
+          809.1
+        ],
+        [
+          0.0,
+          "candidate",
+          8498.2,
+          9328.9,
+          823.4
+        ],
+        [
+          1.0,
+          "candidate",
+          8441.3,
+          9272.8,
+          827.6
+        ],
+        [
+          1.0,
+          "base",
+          8460.7,
+          9290.8,
+          825.4
+        ],
+        [
+          2.0,
+          "base",
+          8444.7,
+          9258.6,
+          808.3
+        ],
+        [
+          2.0,
+          "candidate",
+          8432.3,
+          9259.4,
+          821.7
+        ],
+        [
+          3.0,
+          "candidate",
+          8441.9,
+          9258.1,
+          810.1
+        ],
+        [
+          3.0,
+          "base",
+          8455.0,
+          9285.7,
+          825.3
+        ],
+        [
+          4.0,
+          "base",
+          8443.8,
+          9273.4,
+          824.3
+        ],
+        [
+          4.0,
+          "candidate",
+          8471.4,
+          9285.0,
+          808.5
+        ]
+      ]
+    }
+  },
+  "macLoopbackBuildSHA256": {
+    "baseline": "48f6872fb86d8e9f574f2bdc96b06441f9bfe1242bf2cab074e26bb77919006a",
+    "candidate": "c3c71bb0746860daaaea4a8ff482714cab8bb589dd3ddfc0026eb1f6ca8d79d0"
+  },
+  "history": {
+    "base_commit": "b87bb18aa6f4b19a17925272f76f48c43915df32",
+    "baseline_sha256": "a758a1cd678238491a8ffaa325a4b4c1467dd2f0fbe9356fa09363e2ab16a355",
+    "release_sha256": "eb7c2a5153b2d9d0a0ad063fa3b7f0659ae972f3739e9ed33ac20dcbf6a4e8bf",
+    "gzip_3_3a": {
+      "0": {
+        "bytes": 3590,
+        "base": 6.941,
+        "candidate": 4.951
+      },
+      "1000": {
+        "bytes": 827,
+        "base": 6.212,
+        "candidate": 4.312
+      },
+      "14606": {
+        "bytes": 43,
+        "base": 4.699,
+        "candidate": 2.344
+      },
+      "full": {
+        "bytes": 50990,
+        "base": 16.812,
+        "candidate": 15.624
+      }
+    },
+    "tmux_and_health": {
+      "tmux 2.9a": {
+        "normal_comparisons": 18,
+        "latency_ms": {
+          "0": {
+            "base": 6.653,
+            "candidate": 4.76
+          },
+          "1000": {
+            "base": 5.804,
+            "candidate": 4.095
+          },
+          "14606": {
+            "base": 4.151,
+            "candidate": 2.243
+          },
+          "full": {
+            "base": 16.392,
+            "candidate": 14.614
+          }
+        },
+        "fixtures": {
+          "alpha": {
+            "tty": "/dev/pts/14",
+            "pane": "%1",
+            "height": 32,
+            "history": 14574
+          },
+          "beta": {
+            "tty": "/dev/pts/27",
+            "pane": "%2",
+            "height": 32,
+            "history": 1771
+          }
+        },
+        "wire_bytes": {
+          "0": 56837,
+          "1000": 11509,
+          "14606": 43,
+          "full": 831156
+        },
+        "controlled_in_flight_checks": 4
+      },
+      "tmux 3.1c": {
+        "normal_comparisons": 18,
+        "latency_ms": {
+          "0": {
+            "base": 6.667,
+            "candidate": 4.763
+          },
+          "1000": {
+            "base": 5.721,
+            "candidate": 4.005
+          },
+          "14606": {
+            "base": 4.15,
+            "candidate": 2.237
+          },
+          "full": {
+            "base": 16.78,
+            "candidate": 15.388
+          }
+        },
+        "fixtures": {
+          "alpha": {
+            "tty": "/dev/pts/14",
+            "pane": "%1",
+            "height": 32,
+            "history": 14574
+          },
+          "beta": {
+            "tty": "/dev/pts/27",
+            "pane": "%2",
+            "height": 32,
+            "history": 1771
+          }
+        },
+        "wire_bytes": {
+          "0": 56837,
+          "1000": 11509,
+          "14606": 43,
+          "full": 831156
+        },
+        "controlled_in_flight_checks": 4
+      },
+      "tmux 3.3a": {
+        "normal_comparisons": 18,
+        "latency_ms": {
+          "0": {
+            "base": 6.791,
+            "candidate": 4.747
+          },
+          "1000": {
+            "base": 6.209,
+            "candidate": 4.265
+          },
+          "14606": {
+            "base": 4.352,
+            "candidate": 2.231
+          },
+          "full": {
+            "base": 15.547,
+            "candidate": 14.552
+          }
+        },
+        "fixtures": {
+          "alpha": {
+            "tty": "/dev/pts/14",
+            "pane": "%1",
+            "height": 32,
+            "history": 14574
+          },
+          "beta": {
+            "tty": "/dev/pts/27",
+            "pane": "%2",
+            "height": 32,
+            "history": 1771
+          }
+        },
+        "wire_bytes": {
+          "0": 56837,
+          "1000": 11509,
+          "14606": 43,
+          "full": 831156
+        },
+        "controlled_in_flight_checks": 4
+      },
+      "frozen_health": {
+        "base": {
+          "samples": 417,
+          "four_round_capture_med_ms": 608.15,
+          "health_ms": {
+            "0.5": 0.295,
+            "0.95": 2.504,
+            "0.99": 3.674
+          }
+        },
+        "candidate": {
+          "samples": 451,
+          "four_round_capture_med_ms": 617.97,
+          "health_ms": {
+            "0.5": 0.305,
+            "0.95": 1.044,
+            "0.99": 1.891
+          }
+        }
+      }
+    }
+  },
+  "regressions": [
+    {
+      "name": "1 herdr input and 15 connected indicator",
+      "passed": true
+    },
+    {
+      "name": "2 multiline paste API through text input UI",
+      "passed": true
+    },
+    {
+      "name": "3 Ctrl Alt Shift arrow combinations",
+      "passed": true
+    },
+    {
+      "name": "4 pinch emits correct resized dimensions",
+      "passed": true
+    },
+    {
+      "name": "5 switch pane using sidebar",
+      "passed": true
+    },
+    {
+      "name": "6 simultaneous viewers under P0",
+      "passed": true
+    },
+    {
+      "name": "6 simultaneous viewers under P2",
+      "passed": true
+    },
+    {
+      "name": "7 hidden controller release and visible restore",
+      "passed": true
+    },
+    {
+      "name": "8 Detach behavior 7701",
+      "passed": true
+    },
+    {
+      "name": "8 Detach behavior 7702",
+      "passed": true
+    },
+    {
+      "name": "11 Git Diff panel",
+      "passed": true
+    },
+    {
+      "name": "12 image paste upload",
+      "passed": true
+    },
+    {
+      "name": "13 goal and prompt boards load with negotiated compression",
+      "passed": true
+    },
+    {
+      "name": "9/10 plain shell and tmux restore within two minutes",
+      "passed": true
+    }
+  ],
+  "allocationColumns": [
+    "lines",
+    "variant",
+    "cumulativeAllocatedBytes",
+    "medianUs"
+  ],
+  "allocation": [
+    [
+      200,
+      "copied-collect",
+      52368,
+      12
+    ],
+    [
+      200,
+      "reuse-collect",
+      40768,
+      11
+    ],
+    [
+      200,
+      "reuse-stream",
+      32640,
+      11
+    ],
+    [
+      200,
+      "reuse-stream",
+      32640,
+      11
+    ],
+    [
+      200,
+      "reuse-collect",
+      40768,
+      11
+    ],
+    [
+      200,
+      "copied-collect",
+      52368,
+      13
+    ],
+    [
+      1000,
+      "copied-collect",
+      221648,
+      61
+    ],
+    [
+      1000,
+      "reuse-collect",
+      163648,
+      56
+    ],
+    [
+      1000,
+      "reuse-stream",
+      130944,
+      56
+    ],
+    [
+      1000,
+      "reuse-stream",
+      130944,
+      56
+    ],
+    [
+      1000,
+      "reuse-collect",
+      163648,
+      55
+    ],
+    [
+      1000,
+      "copied-collect",
+      221648,
+      61
+    ],
+    [
+      50000,
+      "copied-collect",
+      13385568,
+      3018
+    ],
+    [
+      50000,
+      "reuse-collect",
+      10485568,
+      2749
+    ],
+    [
+      50000,
+      "reuse-stream",
+      8388480,
+      2831
+    ],
+    [
+      50000,
+      "reuse-stream",
+      8388480,
+      2962
+    ],
+    [
+      50000,
+      "reuse-collect",
+      10485568,
+      2725
+    ],
+    [
+      50000,
+      "copied-collect",
+      13385568,
+      2951
+    ]
+  ]
+}

@@ -17,13 +17,33 @@ tmux_rt() {
     if [ -n "$RUST_TERMINAL_TMUX_SOCKET" ]; then command tmux -L "$RUST_TERMINAL_TMUX_SOCKET" "$@"; else command tmux "$@"; fi
 }
 if [ "$5" != no-server ] && { [ -n "$5" ] || tmux_rt has-session 2>/dev/null; }; then
-    tmux_rt set -g window-size latest 2>/dev/null
-    tmux_rt set -g history-limit 50000 2>/dev/null
-    tmux_rt set -g extended-keys always 2>/dev/null
-    tmux_rt set -g set-clipboard on 2>/dev/null
-    tmux_rt set -g allow-passthrough on 2>/dev/null
-    tmux_rt bind-key -n S-Enter send-keys -l $'\033[13;2u' 2>/dev/null
-    tmux_rt unbind -T root MouseDrag1Pane 2>/dev/null
+    tmux_settings() {
+        "$1" set -g window-size latest
+        "$1" set -g history-limit 50000
+        "$1" set -g extended-keys always
+        "$1" set -g set-clipboard on
+        "$1" set -g allow-passthrough on
+        "$1" bind-key -n S-Enter send-keys -l $'\033[13;2u'
+        "$1" unbind -T root MouseDrag1Pane
+    }
+    tmux_config_line() {
+        # All arguments are fixed by tmux_settings, including the literal ESC in S-Enter.
+        printf '"%s" ' "$@"
+        printf '\n'
+    }
+    tmux_batch_settings() {
+        # -F was introduced after stdin support. tmux 3.0 accepts -n but
+        # treats '-' as a literal file in the current directory.
+        # Parse the complete input first: one syntax error rejects the batch.
+        tmux_settings tmux_config_line | tmux_rt source-file -Fn - >/dev/null 2>&1 || return 1
+        # Runtime option failures can return nonzero even after later commands
+        # ran. Replaying that batch would duplicate user hooks.
+        tmux_settings tmux_config_line | tmux_rt source-file - 2>/dev/null
+        return 0
+    }
+    if [ "$6" != batch ] || ! tmux_batch_settings; then
+        tmux_settings tmux_rt 2>/dev/null
+    fi
     case "$5" in
         '$'*) tmux_rt attach -t "$5" || tmux_rt attach ;;
         *) tmux_rt attach ;;
@@ -89,6 +109,7 @@ impl Startup {
         tty_file: &str,
         cwd_file: &str,
         restore: &super::TmuxRestore,
+        batch_settings: bool,
     ) -> io::Result<CommandBuilder> {
         let zsh = shell == "zsh" || shell.ends_with("/zsh");
         let bash = shell == "bash" || shell.ends_with("/bash");
@@ -117,6 +138,12 @@ impl Startup {
         cmd.arg(dir);
         cmd.arg(shell);
         cmd.arg(restore.wrapper_arg());
+        // Custom shells use /bin/sh, whose ANSI-C quoting varies by platform.
+        cmd.arg(if batch_settings && (bash || zsh) {
+            "batch"
+        } else {
+            ""
+        });
         Ok(cmd)
     }
 }
@@ -158,6 +185,65 @@ mod tests {
     use super::*;
     use portable_pty::{native_pty_system, PtySize};
     use std::io::Read;
+
+    #[test]
+    fn tmux_settings_fall_back_only_before_applying_the_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("tmux");
+        fs::write(
+            &executable,
+            r#"#!/bin/sh
+case "$1 $2" in
+    'source-file -Fn') /bin/cat > "$LOG/check"; [ "$SUPPORTED" = yes ] ;;
+    'source-file -') /bin/cat > "$LOG/apply"; exit 1 ;;
+    *) printf '%s\n' "$*" >> "$LOG/calls" ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        for (supported, mode, checked, applied) in [
+            ("yes", "batch", true, true),
+            ("no", "batch", true, false),
+            ("yes", "", false, false),
+        ] {
+            let log = tempfile::tempdir().unwrap();
+            let result = std::process::Command::new("/bin/bash")
+                .args([
+                    "-c",
+                    WRAPPER,
+                    "rt",
+                    "/dev/test",
+                    "/dev/null",
+                    "rc",
+                    "",
+                    "default",
+                    mode,
+                ])
+                .current_dir(dir.path())
+                .env_remove("RUST_TERMINAL_TMUX_SOCKET")
+                .env("PATH", dir.path())
+                .env("LOG", log.path())
+                .env("SUPPORTED", supported)
+                .output()
+                .unwrap();
+            assert!(result.status.success());
+            assert_eq!(log.path().join("check").exists(), checked);
+            assert_eq!(log.path().join("apply").exists(), applied);
+            let calls = fs::read_to_string(log.path().join("calls")).unwrap();
+            if applied {
+                let check = fs::read(log.path().join("check")).unwrap();
+                assert_eq!(check, fs::read(log.path().join("apply")).unwrap());
+                assert_eq!(check.iter().filter(|&&byte| byte == b'\n').count(), 7);
+                assert!(check.windows(7).any(|s| s == b"\x1b[13;2u"));
+                assert_eq!(calls, "attach\n");
+            } else {
+                assert_eq!(calls.lines().count(), 8);
+                assert!(calls.starts_with("set -g window-size latest\n"));
+                assert!(calls.ends_with("unbind -T root MouseDrag1Pane\nattach\n"));
+            }
+        }
+    }
 
     #[test]
     fn saved_session_is_literal_and_a_vanished_target_falls_back_once() {
@@ -284,6 +370,7 @@ esac
                     tty_file.to_str().unwrap(),
                     cwd.to_str().unwrap(),
                     &super::super::TmuxRestore::Probe,
+                    false,
                 )
                 .unwrap();
             launch.cwd(home.path());
