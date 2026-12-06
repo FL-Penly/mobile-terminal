@@ -21,6 +21,8 @@ import { requestSignal } from '../utils/network-quality'
 const MIN_FONT_SIZE = 6
 const MAX_FONT_SIZE = 24
 const DEFAULT_FONT_SIZE = 12
+// A collapsed screen or malformed touch coordinates must not generate an unbounded input message.
+const MAX_WHEEL_STEPS_PER_MOVE = 4096
 
 export const Terminal = () => {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -135,30 +137,6 @@ export const Terminal = () => {
     muxRef.current === 'herdr' && (touchTuiActiveRef.current || herdrScrollbackRef.current)
   ), [])
 
-  const terminalCell = useCallback((clientX: number, clientY: number) => {
-    const term = termRef.current
-    const screen = xtermScreenRef.current
-    if (!term || !screen) return null
-    const rect = screen.getBoundingClientRect()
-    const col = Math.max(1, Math.min(term.cols, Math.floor((clientX - rect.left) / (rect.width / term.cols)) + 1))
-    const row = Math.max(1, Math.min(term.rows, Math.floor((clientY - rect.top) / (rect.height / term.rows)) + 1))
-    return { col, row }
-  }, [])
-
-  const sendTerminalWheel = useCallback((direction: 'up' | 'down', clientX: number, clientY: number) => {
-    const cell = terminalCell(clientX, clientY)
-    if (!cell) return
-    const { col, row } = cell
-    const button = direction === 'down' ? 65 : 64
-    if (muxRef.current === 'herdr' && !mouseStateRef.current.mouseTracking) {
-      termRef.current?.scrollLines(direction === 'up' ? -1 : 1)
-    } else if (mouseStateRef.current.sgrMode) {
-      sendInputRef.current(`\x1b[<${button};${col};${row}M`)
-    } else {
-      sendInputRef.current(`\x1b[M${String.fromCharCode(button + 32)}${String.fromCharCode(col + 32)}${String.fromCharCode(row + 32)}`)
-    }
-  }, [terminalCell])
-
   const handleResize = useCallback(() => {
     if (fitAddonRef.current && termRef.current) {
       fitAddonRef.current.fit()
@@ -246,29 +224,42 @@ export const Terminal = () => {
       // Forward TUI scrolling explicitly. Herdr full frames omit DEC mouse-mode setup,
       // so xterm cannot infer wheel reporting from the frame by itself.
       if ((isAltBuffer && ms.mouseTracking) || isHerdrScrollTarget()) {
-        const y = e.touches[0].clientY
-        const delta = t.lastY - y
-        t.lastY = y
-        t.accumDelta += delta
+        const touch = e.touches[0]
+        const rect = xtermScreenRef.current?.getBoundingClientRect()
+        const delta = t.lastY - touch.clientY
+        t.lastY = touch.clientY
+        const distance = t.accumDelta + delta
+        const stepPx = rect ? (rect.height / term.rows) * 0.8 : 0
+        if (!rect || !(rect.width > 0 && stepPx > 0) || !Number.isFinite(stepPx)
+          || !Number.isFinite(distance) || Math.abs(distance) / stepPx > MAX_WHEEL_STEPS_PER_MOVE) {
+          t.accumDelta = 0
+          return
+        }
 
-       const screenEl = xtermScreenRef.current
-         if (!screenEl) return
-
-        const rect = screenEl.getBoundingClientRect()
-        const cellHeight = rect.height / term.rows
-        const stepPx = cellHeight * 0.8
-
+        t.accumDelta = distance
+        const direction = distance > 0 ? 1 : -1
+        let steps = 0
         while (Math.abs(t.accumDelta) >= stepPx) {
-          const dir = t.accumDelta > 0 ? 1 : -1
-          t.accumDelta -= dir * stepPx
-
-          sendTerminalWheel(dir > 0 ? 'down' : 'up', e.touches[0].clientX, e.touches[0].clientY)
+          t.accumDelta -= direction * stepPx
+          steps++
+        }
+        if (muxRef.current === 'herdr' && !ms.mouseTracking) {
+          for (let i = 0; i < steps; i++) term.scrollLines(direction)
+        } else if (steps > 0) {
+          const col = Math.max(1, Math.min(term.cols, Math.floor((touch.clientX - rect.left) / (rect.width / term.cols)) + 1))
+          const row = Math.max(1, Math.min(term.rows, Math.floor((touch.clientY - rect.top) / (rect.height / term.rows)) + 1))
+          const button = direction > 0 ? 65 : 64
+          const report = ms.sgrMode
+            ? `\x1b[<${button};${col};${row}M`
+            : `\x1b[M${String.fromCharCode(button + 32, col + 32, row + 32)}`
+          // Only group reports from this event. Later moves, keys and resizes retain their order.
+          sendInputRef.current(report.repeat(steps))
         }
         e.preventDefault()
       }
       // Shell panes still use xterm's native scrollback and selection.
     }
-  }, [isHerdrScrollTarget, sendTerminalWheel, updateFontSize])
+  }, [isHerdrScrollTarget, updateFontSize])
 
   const handleTouchEnd = useCallback((e: TouchEvent) => {
     const prevMode = touchRef.current.mode
@@ -641,7 +632,7 @@ export const Terminal = () => {
       container.removeEventListener('paste', handlePaste, true)
       term.dispose()
     }
-  }, [subscribeOutput, sendInput, uploadFile, registerPasteHandler, registerKeyHandler, sendControl, resize, handleResize, debouncedResize, handleTouchStart, handleTouchMove, handleTouchEnd, isHerdrScrollTarget, sendTerminalWheel])
+  }, [subscribeOutput, sendInput, uploadFile, registerPasteHandler, registerKeyHandler, sendControl, resize, handleResize, debouncedResize, handleTouchStart, handleTouchMove, handleTouchEnd])
 
   const zoomPercent = Math.round((fontSize / DEFAULT_FONT_SIZE) * 100)
 
