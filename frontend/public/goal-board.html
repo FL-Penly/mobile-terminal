@@ -405,9 +405,11 @@
       <div id="result-content" class="min-h-0 overflow-y-auto"></div>
     </div>
   </div>
+<script src="/board-transfer.js"></script>
 <script>
 const WORKSPACE_API = '/api/goal-workspace';
 const WORKSPACE_TIMEOUT_MS = 10000;
+let gzipUploads = false;
 const GOAL_DUMP_API = '/api/goal-dump';
 const VARIABLE_START = '【变量区】';
 const EXECUTION_START = '【执行区】';
@@ -418,6 +420,10 @@ let editingTemplateId = null;
 let saveTimer = null;
 let saveChain = Promise.resolve();
 let workspaceETag = null;
+const GOAL_EDITS = 'application/vnd.vibeterm.goal-edits+json';
+const GOAL_DICTIONARY = 'application/vnd.vibeterm.goal-dict+json';
+const MAX_DICT_BYTES = 16 * 1024 * 1024;
+let acceptsGoalEdits = false;
 let workspaceBase = null;
 let workspaceConflict = null;
 let workspaceGeneration = 0;
@@ -531,15 +537,70 @@ function snapshotWorkspace() {
   return JSON.stringify(workspace);
 }
 
-async function fetchWorkspaceSnapshot() {
-  const response = await fetch(WORKSPACE_API, { cache: 'no-store', signal: AbortSignal.timeout(WORKSPACE_TIMEOUT_MS) });
-  if (!response.ok) {
-    const payload = await response.json().catch(() => ({}));
-    throw new Error(payload.message || '加载失败（' + response.status + '）');
+function unpackGoalDictionary(data) {
+  if (!Array.isArray(data) || data.length !== 2) throw new Error('工作台字典格式错误');
+  const [strings, value] = data;
+  if (!Array.isArray(strings) || strings.length > 1024 || !strings.every(s => typeof s === 'string')
+    || !isRecord(value) || !Array.isArray(value.templates) || !Array.isArray(value.workingCopies)) throw new Error('工作台字典格式错误');
+  // Bound the expanded text before cloning or rendering the workspace. A
+  // dictionary entry is measured only once, even when many fields reference it.
+  const encoder = new TextEncoder();
+  const sizes = strings.map(s => encoder.encode(JSON.stringify(s)).length);
+  let expanded = 0;
+  function restore(object, key) {
+    const index = object[key];
+    if (typeof index === 'string') return;
+    if (!Number.isInteger(index) || index < 0 || index >= strings.length) throw new Error('工作台字典索引无效');
+    expanded += sizes[index];
+    if (expanded > MAX_DICT_BYTES) throw new Error('工作台字典展开后超过大小限制');
+    object[key] = strings[index];
   }
-  const etag = response.headers.get('ETag');
-  if (!etag) throw new Error('工作台服务需要更新；本页内容已保留，请更新服务后重试。');
-  return { workspace: normalizeWorkspace(await response.json()), etag };
+  for (const [rows, copy] of [[value.templates, false], [value.workingCopies, true]]) {
+    for (const row of rows) {
+      if (!isRecord(row) || !Array.isArray(row.variables)) throw new Error('工作台字典格式错误');
+      restore(row, 'title'); restore(row, 'body');
+      if (copy) restore(row, 'sourceTemplateTitle');
+      for (const variable of row.variables) {
+        if (!isRecord(variable)) throw new Error('工作台字典格式错误');
+        restore(variable, 'name'); restore(variable, copy ? 'value' : 'defaultValue');
+      }
+    }
+  }
+  return value;
+}
+
+async function fetchWorkspaceSnapshot() {
+  const controller = new AbortController();
+  const abort = () => controller.abort(new DOMException('工作台读取超时', 'TimeoutError'));
+  let timer = setTimeout(abort, WORKSPACE_TIMEOUT_MS);
+  try {
+    const response = await fetch(WORKSPACE_API, { cache: 'no-store', headers: { Accept: GOAL_DICTIONARY + ', application/json' }, signal: controller.signal });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      throw new Error(payload.message || '加载失败（' + response.status + '）');
+    }
+    const etag = response.headers.get('ETag');
+    if (!etag) throw new Error('工作台服务需要更新；本页内容已保留，请更新服务后重试。');
+    gzipUploads = acceptsBoardGzip(response);
+    acceptsGoalEdits = response.headers.get('Accept-Patch') === GOAL_EDITS;
+    const dictionary = (response.headers.get('Content-Type') || '').split(';')[0].trim() === GOAL_DICTIONARY;
+    const reader = response.body.getReader();
+    let bytes = 0;
+    const decoder = new TextDecoder();
+    const chunks = [];
+    while (true) {
+      clearTimeout(timer);
+      timer = setTimeout(abort, WORKSPACE_TIMEOUT_MS);
+      const { value, done } = await reader.read();
+      if (done) break;
+      bytes += value.length;
+      if (dictionary && bytes > MAX_DICT_BYTES) { controller.abort(); throw new Error('工作台字典超过大小限制'); }
+      chunks.push(decoder.decode(value, { stream: true }));
+    }
+    chunks.push(decoder.decode());
+    const data = JSON.parse(chunks.join(''));
+    return { workspace: normalizeWorkspace(dictionary ? unpackGoalDictionary(data) : data), etag };
+  } finally { clearTimeout(timer); }
 }
 
 function mergeWorkspaceSnapshots(base, local, remote, choices = {}) {
@@ -641,6 +702,87 @@ function showWorkspaceConflict() {
   };
 }
 
+const hasGoalField = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+
+function equalGoalValue(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key => hasGoalField(b, key) && equalGoalValue(a[key], b[key]));
+}
+
+function goalVariableEdits(before, after, op) {
+  if (!Array.isArray(before) || before.length !== after.length) return after;
+  const field = op === 'template' ? 'defaultValue' : 'value';
+  let edit = null;
+  for (let index = 0; index < after.length; index++) {
+    const variable = after[index];
+    if (equalGoalValue(before[index], variable)) continue;
+    if (edit || variable.name !== before[index].name || typeof variable[field] !== 'string'
+      || Object.keys(variable).some(key => key !== 'name' && key !== field)) return after;
+    edit = { index, name: variable.name, value: variable[field] };
+  }
+  return edit || after;
+}
+
+// Work against the last acknowledged snapshot, inside the save queue. Creation,
+// deletion, reordering and changes outside the small edit schema use full POST.
+function goalWorkspaceEdits(base, next) {
+  if (!base || base.version !== next.version) return null;
+  const edits = [];
+  let changedItem = false;
+  for (const [key, op] of [['templates', 'template'], ['workingCopies', 'copy']]) {
+    if (base[key].length !== next[key].length) return null;
+    for (let i = 0; i < next[key].length; i++) {
+      const before = base[key][i], after = next[key][i];
+      if (before.id !== after.id || Object.keys(before).some(field => !hasGoalField(after, field))) return null;
+      const fields = {};
+      for (const field of Object.keys(after)) {
+        if (equalGoalValue(before[field], after[field])) continue;
+        if (!['title', 'variables', 'body', 'updatedAt'].includes(field) && !(op === 'copy' && field === 'contentRevision')) return null;
+        if (after[field] === null) return null;
+        fields[field] = field === 'variables' ? goalVariableEdits(before[field], after[field], op) : after[field];
+      }
+      if (Object.keys(fields).length) {
+        if (changedItem) return null;
+        changedItem = true;
+        edits.push({ op, id: after.id, fields });
+      }
+    }
+  }
+  if (!equalGoalValue(base.activeItem, next.activeItem)) edits.push({ op: 'select', item: next.activeItem });
+  return edits;
+}
+
+async function saveWorkspaceSnapshot(snapshot, next, revision) {
+  const headers = { 'If-Match': revision };
+  if (acceptsGoalEdits) {
+    const edits = goalWorkspaceEdits(workspaceBase, next);
+    if (edits) {
+      const json = JSON.stringify(edits);
+      const plain = new Blob([json]);
+      if (plain.size <= 32768 && plain.size < snapshot.length / 2) {
+        let body = json;
+        const patchHeaders = { ...headers, 'Content-Type': GOAL_EDITS };
+        if (gzipUploads && plain.size >= 1024 && typeof CompressionStream === 'function') {
+          try {
+            const compressed = await new Response(plain.stream().pipeThrough(new CompressionStream('gzip'))).blob();
+            if (compressed.size < plain.size) { body = compressed; patchHeaders['Content-Encoding'] = 'gzip'; }
+          } catch { /* The bounded plain edit also works without the native codec. */ }
+        }
+        const response = await fetch(WORKSPACE_API, {
+          method: 'PATCH', headers: patchHeaders, body,
+          signal: AbortSignal.timeout(WORKSPACE_TIMEOUT_MS + Math.ceil(plain.size / 8192) * 1000),
+        });
+        if (response.status !== 405 && response.status !== 415) return response;
+        acceptsGoalEdits = false;
+        gzipUploads = false;
+      }
+    }
+  }
+  return postBoardJson(WORKSPACE_API, snapshot, gzipUploads, headers, WORKSPACE_TIMEOUT_MS);
+}
+
 function enqueueSave(snapshot) {
   const generation = workspaceGeneration;
   saveChain = saveChain.catch(() => undefined).then(async () => {
@@ -651,12 +793,8 @@ function enqueueSave(snapshot) {
     if (generation !== workspaceGeneration) throw new Error('工作台内容已合并或重新加载，请重试当前操作。');
     if (!workspaceETag) throw new Error('尚未取得工作台版本，请重新加载后保存。');
     setStatus('保存中...');
-    const response = await fetch(WORKSPACE_API, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'If-Match': workspaceETag },
-      body: snapshot,
-      signal: AbortSignal.timeout(WORKSPACE_TIMEOUT_MS),
-    });
+    const next = JSON.parse(snapshot);
+    const response = await saveWorkspaceSnapshot(snapshot, next, workspaceETag);
     if (response.status === 409) {
       workspaceConflict = await fetchWorkspaceSnapshot();
       clearTimeout(saveTimer);
@@ -671,7 +809,7 @@ function enqueueSave(snapshot) {
     const etag = response.headers.get('ETag');
     if (!etag) throw new Error('保存结果缺少版本信息，本页内容已保留，请重试。');
     workspaceETag = etag;
-    workspaceBase = JSON.parse(snapshot);
+    workspaceBase = next;
     if (snapshot === snapshotWorkspace() && !saveTimer) setStatus('已保存', 'ok');
     else setStatus('待保存');
   }).catch((error) => {

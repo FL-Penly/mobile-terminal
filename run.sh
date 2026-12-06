@@ -16,6 +16,7 @@ if [ ! -f "$FRONTEND_DIST" ] || [ -n "$(find \
     "$SCRIPT_DIR/frontend/src" \
     "$SCRIPT_DIR/frontend/public" \
     "$SCRIPT_DIR/frontend/build-xterm.mjs" \
+    "$SCRIPT_DIR/frontend/build.mjs" \
     "$SCRIPT_DIR/frontend/precompress.mjs" \
     "$SCRIPT_DIR/frontend/index.html" \
     "$SCRIPT_DIR/frontend/package.json" \

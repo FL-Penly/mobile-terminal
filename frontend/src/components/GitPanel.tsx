@@ -890,26 +890,32 @@ const InlineDiff: React.FC<{
                   </div>
                 </td>
               </tr>
-              {hunk.lines.map((line, li) => (
-                <tr key={li} className={LINE_BG[line.type]}>
-                  <td className={`pl-2 pr-1 text-right select-none w-[1%] whitespace-nowrap ${LINE_GUTTER[line.type]} opacity-50 text-[10px]`}>
-                    {line.old_num ?? ''}
-                  </td>
-                  <td className={`px-1 text-right select-none w-[1%] whitespace-nowrap ${LINE_GUTTER[line.type]} opacity-50 text-[10px]`}>
-                    {line.new_num ?? ''}
-                  </td>
-                  <td className={`px-0.5 select-none w-[1%] ${LINE_GUTTER[line.type]}`}>
-                    {LINE_PREFIX[line.type]}
-                  </td>
-                  <td className="px-1 whitespace-pre text-[#e6edf3]">{line.content}</td>
-                </tr>
-              ))}
+              <DiffLines lines={hunk.lines} />
             </React.Fragment>
           ))}
         </tbody>
       </table>
     )}
   </div>
+))
+
+// Editing the commit message or a hunk action changes the panel controls.
+// The line cells depend only on the diff returned by Git.
+const DiffLines = React.memo(({ lines }: { lines: DiffHunk['lines'] }) => (
+  <>{lines.map((line, li) => (
+    <tr key={li} className={LINE_BG[line.type]}>
+      <td className={`pl-2 pr-1 text-right select-none w-[1%] whitespace-nowrap ${LINE_GUTTER[line.type]} opacity-50 text-[10px]`}>
+        {line.old_num ?? ''}
+      </td>
+      <td className={`px-1 text-right select-none w-[1%] whitespace-nowrap ${LINE_GUTTER[line.type]} opacity-50 text-[10px]`}>
+        {line.new_num ?? ''}
+      </td>
+      <td className={`px-0.5 select-none w-[1%] ${LINE_GUTTER[line.type]}`}>
+        {LINE_PREFIX[line.type]}
+      </td>
+      <td className="px-1 whitespace-pre text-[#e6edf3]">{line.content}</td>
+    </tr>
+  ))}</>
 ))
 
 const HunkBtn: React.FC<{

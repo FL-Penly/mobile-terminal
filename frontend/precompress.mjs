@@ -1,12 +1,15 @@
 // Bind each encoded representation to its source so a partial rebuild can
 // always fall back to compressing the current HTML.
 import { createHash } from 'node:crypto'
-import { readFile, rename, writeFile } from 'node:fs/promises'
+import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { brotliCompressSync } from 'node:zlib'
 import { minify } from 'terser'
+import { build } from 'esbuild'
+import { resolve, sep } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import zopfli from '@gfx/zopfli'
 
-const dist = new URL('./dist/', import.meta.url)
+const dist = process.argv[2] ? pathToFileURL(resolve(process.argv[2]) + sep) : new URL('./dist/', import.meta.url)
 
 async function writeAsset(name, contents) {
   const temporary = new URL(name + '.tmp', dist)
@@ -18,8 +21,25 @@ async function writeAsset(name, contents) {
 // two standalone board scripts before computing the representation checksums.
 for (const name of ['index.html', 'goal-board.html', 'prompt-board.html']) {
   const entry = name === 'index.html'
-  const source = entry ? new URL(name, dist) : new URL('./public/' + name, import.meta.url)
-  let html = await readFile(source, 'utf8')
+  let html = await readFile(new URL(name, dist), 'utf8')
+  if (!entry) {
+    const transport = await readFile(new URL('board-transfer.js', dist), 'utf8')
+    if (name === 'prompt-board.html') {
+      // Inline the dynamic fallback import. Raw public/ and Vite dev can
+      // load it only when a previously advertised PATCH method disappears.
+      const script = html.match(/<script>([\s\S]*?)<\/script>/)
+      if (!script) throw new Error('Missing prompt board script')
+      const bundled = await build({
+        absWorkingDir: fileURLToPath(dist),
+        stdin: { contents: script[1], resolveDir: fileURLToPath(dist) },
+        bundle: true, write: false, format: 'iife', target: 'esnext',
+      })
+      html = html.replace(script[0], () => '<script>' + bundled.outputFiles[0].text + '</script>')
+    }
+    const scripts = '<script src="/board-transfer.js"></script>\n<script>'
+    if (!html.includes(scripts)) throw new Error('Missing board transport in ' + name)
+    html = html.replace(scripts, () => '<script>\n' + transport)
+  }
   const script = html.match(/<script>([\s\S]*?)<\/script>/)
   if (script) {
     const { code } = await minify(script[1])
@@ -41,4 +61,9 @@ for (const name of ['index.html', 'goal-board.html', 'prompt-board.html']) {
     await writeAsset(file, encoded)
     await writeAsset(file + '.sha256', checksum)
   }
+}
+
+// Vite copies this dev-server asset into dist; both production pages now contain it.
+for (const devAsset of ['board-transfer.js', 'config-raw.js', 'config-raw.d.ts']) {
+  await rm(new URL(devAsset, dist), { force: true })
 }

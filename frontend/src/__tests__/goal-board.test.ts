@@ -1,6 +1,7 @@
 import { fireEvent, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import boardTransfer from '../../public/board-transfer.js?raw'
 import goalBoardHtml from '../../public/goal-board.html?raw'
 
 const workspace = {
@@ -39,7 +40,7 @@ const loadGoalBoard = async (
     }
     return response
   })
-  window.eval(script)
+  window.eval(boardTransfer + '\n' + script)
 
   await waitFor(isReady)
 }
@@ -533,4 +534,123 @@ it('加载超时展示中文提示，点击重试能恢复', async () => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
   }
+})
+
+describe('工作台的小修改', () => {
+  const media = 'application/vnd.vibeterm.goal-edits+json'
+  const loaded = (data: object) => new Response(JSON.stringify(data), {
+    headers: { ETag: '"r1"', 'Accept-Patch': media },
+  })
+  const ok = (revision: number) => new Response('{"success":true}', { headers: { ETag: '"r' + revision + '"' } })
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+  it('queues against the confirmed revision and excludes unchanged large fields and variables', async () => {
+    const initial = structuredClone(templateWorkspace)
+    initial.workingCopies[0].variables[1].value = '无关大变量'.repeat(12000)
+    const writes: RequestInit[] = []
+    let confirm!: (response: Response) => void
+    const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      if (!init?.method) return loaded(initial)
+      writes.push(init)
+      if (writes.length === 1) return new Promise<Response>(resolve => { confirm = resolve })
+      return ok(writes.length + 1)
+    })
+    await loadGoalBoard(fetcher, () => expect(document.getElementById('copy-title')).not.toBeNull())
+    fireEvent.input(document.getElementById('copy-title')!, { target: { value: '改名' } })
+    fireEvent.click(document.getElementById('status')!)
+    await waitFor(() => expect(writes).toHaveLength(1))
+    fireEvent.input(document.querySelector('[aria-label="部署 的值"]')!, { target: { value: 'remote' } })
+    fireEvent.click(document.getElementById('status')!)
+    expect(writes).toHaveLength(1)
+    confirm(ok(2))
+    await waitFor(() => expect(writes).toHaveLength(2))
+    expect(writes.map(i => i.method)).toEqual(['PATCH', 'PATCH'])
+    expect(writes.map(i => new Headers(i.headers).get('If-Match'))).toEqual(['"r1"', '"r2"'])
+    for (const request of writes) {
+      expect(new Headers(request.headers).get('Content-Type')).toBe(media)
+      expect(String(request.body).length).toBeLessThan(300)
+    }
+    expect(JSON.parse(String(writes[0].body))[0].fields.title).toBe('改名')
+    const next = JSON.parse(String(writes[1].body))[0].fields
+    expect(next.title).toBeUndefined()
+    expect(next.variables).toEqual({ index: 0, name: '部署', value: 'remote' })
+    fireEvent.click(document.querySelector('[data-kind="template"][data-id="template-meta"]')!)
+    fireEvent.click(document.getElementById('status')!)
+    await waitFor(() => expect(writes).toHaveLength(3))
+    expect(JSON.parse(String(writes[2].body))).toEqual([{ op: 'select', item: { kind: 'template', id: 'template-meta' } }])
+    fireEvent.click(document.getElementById('reload')!)
+    await waitFor(() => expect(writes).toHaveLength(4))
+    expect(writes[3].body).toBe('[]')
+  })
+
+  it('retries unsupported patches with the same revision and keeps deletions on full POST', async () => {
+    const initial = structuredClone(templateWorkspace)
+    initial.workingCopies[0].body = '大正文'.repeat(4000)
+    const writes: RequestInit[] = []
+    const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      if (!init?.method) {
+        const response = loaded(initial)
+        response.headers.set('Accept-Encoding', 'gzip, identity')
+        return response
+      }
+      writes.push(init)
+      if (init.method === 'PATCH') return new Response(null, { status: 405 })
+      return ok(writes.length)
+    })
+    await loadGoalBoard(fetcher, () => expect(document.getElementById('copy-title')).not.toBeNull())
+    fireEvent.input(document.getElementById('copy-title')!, { target: { value: '兼容' } })
+    fireEvent.click(document.getElementById('status')!)
+    await waitFor(() => expect(writes).toHaveLength(2))
+    expect(writes.map(i => i.method)).toEqual(['PATCH', 'POST'])
+    expect(writes.map(i => new Headers(i.headers).get('If-Match'))).toEqual(['"r1"', '"r1"'])
+    expect(new Headers(writes[1].headers).get('Content-Encoding')).toBeNull()
+    expect(JSON.parse(String(writes[1].body)).workingCopies[0]).toMatchObject({ title: '兼容', body: initial.workingCopies[0].body })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    fireEvent.click(document.getElementById('manage-copies')!)
+    fireEvent.click(document.querySelector('[data-select-copy]')!)
+    fireEvent.click(document.getElementById('delete-selected-copies')!)
+    await waitFor(() => expect(writes).toHaveLength(3))
+    expect(writes[2].method).toBe('POST')
+    expect(JSON.parse(String(writes[2].body)).workingCopies).toEqual([])
+  })
+})
+
+describe('Goal 字典读取', () => {
+  const media = 'application/vnd.vibeterm.goal-dict+json'
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+  it('restores exact text before rendering, generating a goal or falling back to a full save', async () => {
+    const repeated = '前缀"\n🧪test\\\n'
+    const copy = { ...workspace.workingCopies[0], body: 0, variables: [{ name: 'X', value: 0 }], contentRevision: 5 }
+    const encoded = [[repeated], { ...workspace, workingCopies: [copy] }]
+    const writeText = installClipboard()
+    const requests: RequestInit[] = []
+    const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      requests.push(init || {})
+      return init?.method === 'POST'
+        ? new Response('{"success":true}', { headers: { ETag: '"2"' } })
+        : new Response(JSON.stringify(encoded), { headers: { 'Content-Type': media, ETag: '"1"' } })
+    })
+    await loadGoalBoard(fetcher, () => expect(document.getElementById('copy-body')).toHaveValue(repeated))
+    expect(new Headers(requests[0].headers).get('Accept')).toContain(media)
+    expect(document.querySelector('[aria-label="X 的值"]')).toHaveValue(repeated)
+    fireEvent.click(document.getElementById('copy-goal')!)
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('【变量区】\nX = ' + repeated.replace(/\n/g, '\n  ') + '\n\n【执行区】\n' + repeated))
+    fireEvent.input(document.getElementById('copy-title')!, { target: {value:'renamed'} })
+    fireEvent.click(document.getElementById('status')!)
+    await waitFor(() => expect(requests).toHaveLength(2))
+    expect(new Headers(requests[1].headers).get('If-Match')).toBe('"1"')
+    expect(JSON.parse(String(requests[1].body)).workingCopies[0]).toMatchObject({
+      contentRevision: 5, body:repeated, variables:[{name:'X',value:repeated}], title:'renamed',
+    })
+  })
+
+  it.each([-1, 2, 0.5])('rejects an invalid reference %s before offering to save', async bad => {
+    vi.spyOn(console,'error').mockImplementation(() => undefined)
+    const encoded = [['ok'],{...workspace,workingCopies:[{...workspace.workingCopies[0],body:bad}]}]
+    const fetcher = vi.fn(async () => new Response(JSON.stringify(encoded), {headers:{'Content-Type':media}}))
+    await loadGoalBoard(fetcher, () => expect(document.getElementById('retry-load')).not.toBeNull())
+    expect(document.getElementById('detail')).toHaveTextContent('索引无效')
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
 })

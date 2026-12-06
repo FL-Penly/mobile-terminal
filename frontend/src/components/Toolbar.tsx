@@ -16,7 +16,7 @@ export const Toolbar: React.FC = () => {
   const { sendKey, sendKeystroke, sendInput, submitText, connectionState, mux, paneId, clientTty } = useTerminal()
   const { currentTmuxSession } = useServerEvents()
   const [isComboOpen, setIsComboOpen] = useState(false)
-  const { config, ready: configReady, status: configStatus, update: persistConfig, retry: retryConfig } = useUserConfig()
+  const { config, ready: configReady, commandsReady, status: configStatus, updateCommands, update: persistConfig, retry: retryConfig } = useUserConfig()
   const [isSettingsOpen, setIsSettingsOpen] = useState(false)
   // Mount the input and Git panels on first use, then keep their drafts and review state.
   const [isInputOpen, setIsInputOpen] = useState<boolean>()
@@ -91,8 +91,7 @@ export const Toolbar: React.FC = () => {
   }
 
   const addCmd = (cmd: UserCommand) => {
-    const updated = { ...config, commands: [...config.commands, cmd] }
-    persistConfig(updated)
+    updateCommands([...config.commands, cmd])
   }
 
   const setActivePresetGroup = (groupId: string) => {
@@ -135,20 +134,14 @@ export const Toolbar: React.FC = () => {
           />
         )}
 
-        {isPickerOpen && configReady && (
+        {isPickerOpen && commandsReady && (
           <CommandPicker
             commands={config.commands}
             onExecute={(cmd) => { exec(cmd); setIsPickerOpen(false) }}
             onClose={() => setIsPickerOpen(false)}
             onAdd={addCmd}
-            onDelete={(idx) => {
-              const updated = { ...config, commands: config.commands.filter((_, i) => i !== idx) }
-              persistConfig(updated)
-            }}
-            onReorder={(cmds) => {
-              const updated = { ...config, commands: cmds }
-              persistConfig(updated)
-            }}
+            onDelete={idx => updateCommands(config.commands.filter((_, i) => i !== idx))}
+            onReorder={updateCommands}
           />
         )}
 

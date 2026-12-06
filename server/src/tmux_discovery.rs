@@ -123,7 +123,9 @@ fn scan_with_socket(
         "#{{session_name}}{s}#{{window_active}}{s}#{{pane_active}}{s}#{{pane_current_path}}{s}#{{pane_current_command}}{s}#{{session_windows}}{s}#{{session_attached}}{s}#{{session_activity}}",
         s = FIELD_SEPARATOR
     );
-    let output = tmux_output(socket, &["list-panes", "-a", "-F", &format])?;
+    // Session formats resolve pane fields against each session's current window
+    // and active pane, including when linked sessions select different windows.
+    let output = tmux_output(socket, &["list-sessions", "-F", &format])?;
     Ok(build_snapshot(
         &output,
         cache,
@@ -538,6 +540,15 @@ mod tests {
                 .name,
             "任意 session"
         );
+
+        // Linked sessions share the same windows but may select different ones.
+        isolated.tmux(&["new-session", "-d", "-s", "linked", "-t", "任意 session"]);
+        isolated.tmux(&["select-window", "-t", "linked:0"]);
+        let linked = scan_with_socket(&mut cache, Some(&isolated.socket)).unwrap();
+        for (root, name) in [(&repo_a, "任意 session"), (&repo_b, "linked")] {
+            assert!(linked.project_groups.iter().any(|group| group.project_root == root.to_string_lossy()
+                && group.sessions.iter().any(|session| session.name == name)));
+        }
 
         isolated.tmux(&["kill-session", "-t", "任意 session"]);
         let killed = scan_with_socket(&mut cache, Some(&isolated.socket)).unwrap();

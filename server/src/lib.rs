@@ -41,6 +41,8 @@ use tower_http::{
 };
 
 mod attach_cache;
+mod config_gzip;
+mod goal_dictionary;
 mod herdr;
 mod pty_io;
 mod static_cache;
@@ -82,7 +84,8 @@ pub struct AppState {
     client_tty: Arc<Mutex<Option<String>>>,
     git_contexts: Arc<Mutex<HashMap<String, String>>>,
     review_slots: Arc<tokio::sync::Semaphore>,
-    tmux_snapshot: Arc<Mutex<DiscoverySnapshot>>,
+    tmux_snapshot: Arc<Mutex<TmuxSnapshot>>,
+    tmux_polls: Arc<Mutex<TmuxPolls>>,
     tmux_scan_trigger: Arc<tokio::sync::Notify>,
     core: herdr::Core,
     herdr_controllers: Arc<Mutex<HashMap<String, Vec<mpsc::Sender<HerdrInput>>>>>,
@@ -99,7 +102,8 @@ impl AppState {
             client_tty: Arc::new(Mutex::new(None)),
             git_contexts: Arc::new(Mutex::new(HashMap::new())),
             review_slots: Arc::new(tokio::sync::Semaphore::new(REVIEW_CONCURRENCY)),
-            tmux_snapshot: Arc::new(Mutex::new(DiscoverySnapshot::default())),
+            tmux_snapshot: Arc::default(),
+            tmux_polls: Arc::default(),
             tmux_scan_trigger: Arc::new(tokio::sync::Notify::new()),
             core: herdr::Core::default(),
             herdr_controllers: Arc::new(Mutex::new(HashMap::new())),
@@ -236,7 +240,7 @@ fn build_router_with_cache(state: AppState, static_cache: static_cache::StaticCa
             "/api/user-config",
             get(api_get_user_config).merge(
                 post(api_set_user_config)
-                    .patch(api_patch_commands)
+                    .patch(api_patch_user_config)
                     .layer(tower_http::decompression::RequestDecompressionLayer::new()),
             ),
         )
@@ -278,7 +282,11 @@ fn build_router_with_cache(state: AppState, static_cache: static_cache::StaticCa
         .route(
             "/api/goal-workspace",
             get(api_get_goal_workspace)
-                .post(api_set_goal_workspace)
+                .merge(
+                    post(api_set_goal_workspace)
+                        .patch(api_set_goal_workspace)
+                        .layer(tower_http::decompression::RequestDecompressionLayer::new()),
+                )
                 .layer(CompressionLayer::new()),
         )
         .route("/api/goal-dump", post(api_goal_dump))
@@ -337,22 +345,25 @@ fn start_tmux_discovery_with(state: AppState, scanner: Arc<TmuxScanner>) {
     });
 }
 
+#[derive(Clone, Default)]
+struct TmuxSnapshot {
+    data: Arc<DiscoverySnapshot>,
+    scanned_at: u64,
+}
+
 fn update_tmux_snapshot(state: &AppState, mut next: DiscoverySnapshot) -> bool {
     let Ok(mut current) = state.tmux_snapshot.lock() else {
         return false;
     };
-    let scanned_at = next.scanned_at;
-    next.scanned_at = current.scanned_at;
-    if *current == next {
-        current.scanned_at = scanned_at;
+    current.scanned_at = std::mem::take(&mut next.scanned_at);
+    if *current.data == next {
         return false;
     }
-    next.scanned_at = scanned_at;
-    *current = next;
+    current.data = Arc::new(next);
     true
 }
 
-fn get_tmux_snapshot(state: &AppState) -> DiscoverySnapshot {
+fn get_tmux_snapshot(state: &AppState) -> TmuxSnapshot {
     state
         .tmux_snapshot
         .lock()
@@ -3508,11 +3519,11 @@ async fn api_tmux_list(
         let client_tty = get_effective_client_tty(&state, query.client_tty);
         let current = get_current_tmux_session(client_tty.as_deref());
         serde_json::json!({
-            "sessions": snapshot.sessions,
+            "sessions": snapshot.data.sessions,
             "currentSession": current,
             "scannedAt": snapshot.scanned_at,
-            "projectGroups": snapshot.project_groups,
-            "otherSessions": snapshot.other_sessions,
+            "projectGroups": snapshot.data.project_groups,
+            "otherSessions": snapshot.data.other_sessions,
         })
     })
     .await
@@ -4108,36 +4119,149 @@ struct EventsQuery {
     pane: Option<String>,
 }
 
+type TmuxPoll = tokio::sync::Mutex<Option<Arc<TmuxSample>>>;
+type TmuxPolls = HashMap<Option<String>, std::sync::Weak<TmuxPoll>>;
+
+struct TmuxStatus {
+    branch: String,
+    path: String,
+    tui_active: bool,
+    current_session: Option<String>,
+    snapshot: TmuxSnapshot,
+}
+
+impl TmuxStatus {
+    fn matches(&self, other: &Self) -> bool {
+        self.branch == other.branch
+            && self.path == other.path
+            && self.tui_active == other.tui_active
+            && self.current_session == other.current_session
+            && (Arc::ptr_eq(&self.snapshot.data, &other.snapshot.data)
+                || self.snapshot.data == other.snapshot.data)
+    }
+}
+
+struct TmuxSample {
+    at: tokio::time::Instant,
+    status: TmuxStatus,
+    event: OnceLock<Event>,
+}
+
+impl TmuxSample {
+    fn event(&self) -> Event {
+        self.event
+            .get_or_init(|| {
+                let status = &self.status;
+                let snapshot = &status.snapshot;
+                Event::default().data(
+                    serde_json::json!({
+                        "branch": status.branch,
+                        "path": status.path,
+                        "tuiActive": status.tui_active,
+                        "tmux": {
+                            "sessions": snapshot.data.sessions,
+                            "currentSession": status.current_session,
+                            "projectGroups": snapshot.data.project_groups,
+                            "otherSessions": snapshot.data.other_sessions,
+                            "scannedAt": snapshot.scanned_at,
+                        }
+                    })
+                    .to_string(),
+                )
+            })
+            .clone()
+    }
+}
+
+fn tmux_status(state: &AppState, tty: Option<String>) -> TmuxStatus {
+    let tty = get_effective_client_tty(state, tty);
+    let cwd = get_cwd(tty.clone());
+    let (path, branch) = tmux_git_status(cwd);
+    let current_session = get_current_tmux_session(tty.as_deref());
+    let tui_active = current_session.as_ref().is_some_and(|session| {
+        run_cmd(
+            "tmux",
+            &[
+                "display-message",
+                "-t",
+                &format!("{}:", session),
+                "-p",
+                "#{alternate_on}",
+            ],
+        )
+        .is_ok_and(|value| value.trim() == "1")
+    });
+    TmuxStatus {
+        branch,
+        path,
+        tui_active,
+        current_session,
+        snapshot: get_tmux_snapshot(state),
+    }
+}
+
+fn tmux_git_status(cwd: String) -> (String, String) {
+    // The first flag prints a marker only inside a repository. Keep the
+    // existing fallbacks for bare repositories, unborn HEAD and .git itself.
+    let output = StdCommand::new("git")
+        .current_dir(&cwd)
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .args([
+            "rev-parse",
+            "--is-inside-work-tree",
+            "--show-toplevel",
+            "--abbrev-ref",
+            "HEAD",
+        ])
+        .output();
+    let Ok(output) = output else {
+        return (cwd, String::new());
+    };
+    if output.stdout.is_empty() {
+        return (cwd, String::new());
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    if output.status.success()
+        && std::env::var_os("GIT_DIR").is_none()
+        && std::env::var_os("GIT_WORK_TREE").is_none()
+    {
+        if let Some((root, branch)) = text
+            .strip_prefix("true\n")
+            .and_then(|body| body.trim_end_matches('\n').rsplit_once('\n'))
+        {
+            if root == root.trim() {
+                return (root.to_owned(), branch.trim().to_owned());
+            }
+        }
+    }
+    let root = get_git_root(&cwd);
+    let branch = get_branch(&root);
+    (root, branch)
+}
+
 async fn api_events(
     axum::extract::State(state): axum::extract::State<AppState>,
     Query(query): Query<EventsQuery>,
 ) -> Response {
     if query.mux.as_deref() == Some("herdr") {
-        let receiver = state.herdr_event_tx.subscribe();
-        let initial_state = state.clone();
-        let stream = futures_util::stream::unfold(
-            (true, receiver, initial_state),
-            move |(is_first, mut receiver, shared_state)| async move {
-                if is_first {
-                    return Some((
-                        Ok::<Event, Infallible>(get_herdr_snapshot(&shared_state).event()),
-                        (false, receiver, shared_state),
-                    ));
+        // Capture the starting snapshot and register for the following updates
+        // under the same lock that publishes them. A late first body poll must
+        // never send the newest state followed by an older queued snapshot.
+        let (initial, receiver) = {
+            let current = state.herdr_snapshot.lock().unwrap_or_else(|e| e.into_inner());
+            (current.clone(), state.herdr_event_tx.subscribe())
+        };
+        let updates = futures_util::stream::unfold(receiver, |mut receiver| async move {
+            loop {
+                match receiver.recv().await {
+                    Ok(payload) => return Some((Ok::<_, Infallible>(payload.event()), receiver)),
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => return None,
                 }
-                loop {
-                    match receiver.recv().await {
-                        Ok(payload) => {
-                            return Some((
-                                Ok::<Event, Infallible>(payload.event()),
-                                (false, receiver, shared_state),
-                            ));
-                        }
-                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(broadcast::error::RecvError::Closed) => return None,
-                    }
-                }
-            },
-        );
+            }
+        });
+        let stream = futures_util::stream::once(async move { Ok(initial.event()) }).chain(updates);
         return Sse::new(stream)
             .keep_alive(
                 KeepAlive::new()
@@ -4147,79 +4271,65 @@ async fn api_events(
             .into_response();
     }
 
-    let explicit_tty = query.client_tty.clone();
-    let shared_state = state.clone();
-
-    let stream =
-        futures_util::stream::unfold(None, move |previous| {
-            let explicit_tty = explicit_tty.clone();
-            let shared_state = shared_state.clone();
-            async move {
-                if previous.is_some() {
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                }
-
-                let (mut payload, scanned_at) = tokio::task::spawn_blocking(move || {
-                    let client_tty = get_effective_client_tty(&shared_state, explicit_tty);
-                    let tty_clone = client_tty.clone();
-                    let cwd = get_cwd(tty_clone.clone());
-                    let mut branch = String::new();
-                    let mut path = cwd.clone();
-
-                    if is_git_repo(&cwd) {
-                        let git_root = get_git_root(&cwd);
-                        branch = get_branch(&git_root);
-                        path = git_root;
-                    }
-
-                    let snapshot = get_tmux_snapshot(&shared_state);
-                    let current_session = get_current_tmux_session(tty_clone.as_deref());
-
-                    let tui_active = match current_session.as_deref() {
-                        Some(sess) => run_cmd(
-                            "tmux",
-                            &[
-                                "display-message",
-                                "-t",
-                                &format!("{}:", sess),
-                                "-p",
-                                "#{alternate_on}",
-                            ],
-                        )
-                        .map(|s| s.trim() == "1")
-                        .unwrap_or(false),
-                        None => false,
-                    };
-
-                    let payload = serde_json::json!({
-                        "branch": branch,
-                        "path": path,
-                        "tuiActive": tui_active,
-                        "tmux": {
-                            "sessions": snapshot.sessions,
-                            "currentSession": current_session,
-                            "projectGroups": snapshot.project_groups,
-                            "otherSessions": snapshot.other_sessions,
-                        }
-                    });
-                    (payload, snapshot.scanned_at)
-                })
-                .await
-                .unwrap_or_else(|_| (serde_json::json!({}), 0));
-
-                if previous.as_ref() == Some(&payload) {
-                    return Some((None, previous));
-                }
-                if let Some(tmux) = payload.get_mut("tmux").and_then(serde_json::Value::as_object_mut) {
-                    tmux.insert("scannedAt".into(), scanned_at.into());
-                }
-                let event = Event::default().data(payload.to_string());
-                if let Some(tmux) = payload.get_mut("tmux").and_then(serde_json::Value::as_object_mut) {
-                    tmux.remove("scannedAt");
-                }
-                Some((Some(Ok::<Event, Infallible>(event)), Some(payload)))
+    let tty = query.client_tty;
+    let poll = {
+        let mut polls = state.tmux_polls.lock().unwrap_or_else(|e| e.into_inner());
+        // Only connected streams own polling state. Dropping the last client
+        // releases its snapshot and ends its polls without a background task.
+        polls.retain(|_, poll| poll.strong_count() > 0);
+        let slot = polls.entry(tty.clone()).or_default();
+        match slot.upgrade() {
+            Some(poll) => poll,
+            None => {
+                let poll = Arc::default();
+                *slot = Arc::downgrade(&poll);
+                poll
             }
-        }).filter_map(std::future::ready);
+        }
+    };
+    let stream = futures_util::stream::unfold(None::<Arc<TmuxSample>>, move |previous| {
+        let state = state.clone();
+        let tty = tty.clone();
+        let poll = poll.clone();
+        async move {
+            let started = tokio::time::Instant::now();
+            if let Some(previous) = &previous {
+                tokio::time::sleep_until(previous.at + Duration::from_secs(2)).await;
+            }
+            let mut latest = poll.lock_owned().await;
+            let reuse = latest.as_ref().filter(|last| {
+                // A new connection requests a fresh read (overlapping reads
+                // coalesce). Existing viewers can use a newer reader's sample,
+                // and all schedule their next check from its collection time.
+                previous.as_ref().map_or(last.at >= started, |old| {
+                    last.at > old.at && last.at.elapsed() < Duration::from_secs(2)
+                })
+            });
+            let sample = if let Some(last) = reuse {
+                last.clone()
+            } else {
+                // The worker owns the per-target lock until collection finishes,
+                // even when the browser that requested it disconnects mid-read.
+                let Ok(sample) = tokio::task::spawn_blocking(move || {
+                    let status = tmux_status(&state, tty);
+                    let sample = Arc::new(TmuxSample {
+                        at: tokio::time::Instant::now(),
+                        status,
+                        event: OnceLock::new(),
+                    });
+                    *latest = Some(sample.clone());
+                    sample
+                }).await else { return None };
+                sample
+            };
+            let changed = previous
+                .as_ref()
+                .is_none_or(|last| !last.status.matches(&sample.status));
+            let event = changed.then(|| Ok::<Event, Infallible>(sample.event()));
+            Some((event, Some(sample)))
+        }
+    })
+    .filter_map(std::future::ready);
 
     Sse::new(stream)
         .keep_alive(
@@ -4260,6 +4370,7 @@ async fn api_get_user_config(
 
 type ConfigObject<'a> = std::collections::BTreeMap<String, &'a serde_json::value::RawValue>;
 const COMMANDS_PATCH: &str = "application/vnd.vibeterm.commands+json";
+const GROUP_PATCH: &str = "application/vnd.vibeterm.active-group+json";
 static CONFIG_WRITE: Mutex<()> = Mutex::new(());
 
 fn config_contents(path: &Path) -> Result<String, ApiError> {
@@ -4300,6 +4411,10 @@ fn read_user_config(path: PathBuf, grouped: bool, headers: &axum::http::HeaderMa
             header::HeaderName::from_static("accept-patch"),
             COMMANDS_PATCH,
         ),
+        (
+            header::HeaderName::from_static("vibeterm-group-patch"),
+            GROUP_PATCH,
+        ),
         (header::VARY, "accept-encoding"),
     ];
     if matches_etag(headers, &etag) {
@@ -4309,6 +4424,7 @@ fn read_user_config(path: PathBuf, grouped: bool, headers: &axum::http::HeaderMa
         Ok(object) => object,
         Err((status, code, msg)) => return json_error(&code, &msg, status),
     };
+    let revision = group_revision(&object);
     if grouped && object.contains_key("presets") {
         // Both grouped clients use the legacy list only when no group is an object.
         if object
@@ -4319,27 +4435,182 @@ fn read_user_config(path: PathBuf, grouped: bool, headers: &axum::http::HeaderMa
             object.remove("presets");
         }
     }
-    (response_headers, Json(object)).into_response()
+    if !grouped {
+        return (
+            response_headers,
+            [("vibeterm-group-revision", revision)],
+            Json(object),
+        )
+            .into_response();
+    }
+
+    // The first JSON member can be consumed while the rest is still on the
+    // wire. The header contains only a length; command text stays in the body.
+    #[derive(Serialize)]
+    struct GroupedConfig<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        commands: Option<&'a serde_json::value::RawValue>,
+        #[serde(flatten)]
+        other: ConfigObject<'a>,
+    }
+    let commands = object.remove("commands");
+    let prefix_bytes = commands.map_or(0, |value| br#"{"commands":"#.len() + value.get().len());
+    let body = match serde_json::to_vec(&GroupedConfig {
+        commands,
+        other: object,
+    }) {
+        Ok(body) => body,
+        Err(error) => {
+            return json_error(
+                "invalid_config",
+                &error.to_string(),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        }
+    };
+    let json_headers = [(header::CONTENT_TYPE, "application/json")];
+    let mut response = if let Some(gzip) = config_gzip::encode(&etag, &body, headers) {
+        (
+            response_headers,
+            json_headers,
+            [(header::CONTENT_ENCODING, "gzip")],
+            gzip,
+        )
+            .into_response()
+    } else {
+        (response_headers, json_headers, body).into_response()
+    };
+    if let Ok(value) = revision.parse() {
+        response
+            .headers_mut()
+            .insert("vibeterm-group-revision", value);
+    }
+    if content.len() >= 16 * 1024 && prefix_bytes <= 64 * 1024 {
+        response
+            .headers_mut()
+            .insert("vibeterm-commands-prefix", prefix_bytes.into());
+    }
+    response
 }
 
 async fn api_set_user_config(body: axum::body::Bytes) -> Response {
-    write_user_config(user_config_path(), body, false).await
+    write_user_config(user_config_path(), body, None).await
 }
 
-async fn api_patch_commands(headers: axum::http::HeaderMap, body: axum::body::Bytes) -> Response {
+async fn api_patch_user_config(
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .and_then(|value| value.split(';').next())
         .unwrap_or("");
-    if !content_type.trim().eq_ignore_ascii_case(COMMANDS_PATCH) {
+    let media = content_type.trim();
+    let patch = if media.eq_ignore_ascii_case(COMMANDS_PATCH) {
+        ConfigPatch::Commands
+    } else if media.eq_ignore_ascii_case(GROUP_PATCH) {
+        ConfigPatch::Group
+    } else {
         return json_error(
             "unsupported_patch",
-            "Expected a commands patch",
+            "Unsupported configuration patch",
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
         );
+    };
+    write_user_config(user_config_path(), body, Some(patch)).await
+}
+
+enum ConfigPatch {
+    Commands,
+    Group,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct GroupSelection {
+    active_preset_group_id: String,
+    // Old files can have generated, trimmed, or duplicate IDs. A row index
+    // is safe only when its source array still has exactly the same contents.
+    group_index: Option<usize>,
+    group_revision: Option<String>,
+}
+
+fn group_revision(config: &ConfigObject<'_>) -> String {
+    use sha2::{Digest, Sha256};
+    let groups = config.get("presetGroups").map_or("null", |v| v.get());
+    format!("{:x}", Sha256::digest(groups.as_bytes()))
+}
+
+fn selected_presets<'a>(
+    config: &ConfigObject<'a>,
+    edit: &GroupSelection,
+) -> Result<Option<&'a serde_json::value::RawValue>, ApiError> {
+    let id = &edit.active_preset_group_id;
+    let conflict = || {
+        (
+            StatusCode::CONFLICT,
+            "group_changed".into(),
+            "Reload the template groups before selecting this group".into(),
+        )
+    };
+    if id.is_empty() || edit.group_revision.is_some() != edit.group_index.is_some() {
+        return Err(conflict());
     }
-    write_user_config(user_config_path(), body, true).await
+    if edit
+        .group_revision
+        .as_ref()
+        .is_some_and(|v| v != &group_revision(config))
+    {
+        return Err(conflict());
+    }
+    let groups: Vec<&serde_json::value::RawValue> = config
+        .get("presetGroups")
+        .and_then(|value| serde_json::from_str(value.get()).ok())
+        .unwrap_or_default();
+    let mut selected = None;
+    let mut ordinal = 0;
+    for (index, raw) in groups
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.get().starts_with('{'))
+    {
+        let fields = parse_config_object(raw.get())?;
+        let stored: Option<String> = fields
+            .get("id")
+            .and_then(|v| serde_json::from_str(v.get()).ok());
+        // ECMAScript trim also removes the Unicode byte-order mark.
+        let trimmed = stored
+            .as_deref()
+            .unwrap_or("")
+            .trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}');
+        let matches = if trimmed.is_empty() {
+            // The standalone board indexes raw entries. The terminal indexes
+            // the surviving objects. Both identify their selected object here.
+            id == &format!("group-{}", index + 1) || id == &format!("group-{}", ordinal + 1)
+        } else {
+            trimmed == id
+        };
+        if matches && edit.group_index.is_none_or(|position| position == ordinal) {
+            if selected.is_some() || (edit.group_index.is_none() && stored.as_ref() != Some(id)) {
+                return Err(conflict());
+            }
+            selected = Some(
+                fields
+                    .get("presets")
+                    .copied()
+                    .filter(|v| v.get().starts_with('[')),
+            );
+        }
+        ordinal += 1;
+    }
+    if ordinal == 0 && id == "default" && edit.group_index == Some(0) {
+        return Ok(config
+            .get("presets")
+            .copied()
+            .filter(|v| v.get().starts_with('[')));
+    }
+    selected.ok_or_else(conflict)
 }
 
 #[derive(Deserialize)]
@@ -4351,7 +4622,7 @@ struct CommandsPatch {
 async fn write_user_config(
     path: PathBuf,
     body: axum::body::Bytes,
-    commands_only: bool,
+    patch: Option<ConfigPatch>,
 ) -> Response {
     match tokio::task::spawn_blocking(move || {
         let _writer = CONFIG_WRITE.lock().map_err(|_| {
@@ -4361,26 +4632,54 @@ async fn write_user_config(
                 "Configuration lock unavailable".into(),
             )
         })?;
-        if commands_only {
-            let patch: CommandsPatch = serde_json::from_slice(&body).map_err(|error| {
-                (
-                    StatusCode::BAD_REQUEST,
-                    "invalid_commands".into(),
-                    error.to_string(),
-                )
-            })?;
+        if let Some(patch) = patch {
             let content = config_contents(&path)?;
             // Copy unrelated JSON values verbatim, including opaque extensions
             // with numbers that cannot be represented exactly as f64.
             let mut config = parse_config_object(&content)?;
-            let commands = serde_json::value::to_raw_value(&patch.commands).map_err(|error| {
+            let (key, value) = match patch {
+                ConfigPatch::Commands => {
+                    let edit: CommandsPatch = serde_json::from_slice(&body).map_err(|error| {
+                        (
+                            StatusCode::BAD_REQUEST,
+                            "invalid_commands".into(),
+                            error.to_string(),
+                        )
+                    })?;
+                    ("commands", serde_json::value::to_raw_value(&edit.commands))
+                }
+                ConfigPatch::Group => {
+                    let edit: GroupSelection = serde_json::from_slice(&body).map_err(|error| {
+                        (
+                            StatusCode::BAD_REQUEST,
+                            "invalid_selection".into(),
+                            error.to_string(),
+                        )
+                    })?;
+                    let empty =
+                        serde_json::from_str("[]").map_err(|error: serde_json::Error| {
+                            (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "write_failed".into(),
+                                error.to_string(),
+                            )
+                        })?;
+                    let presets = selected_presets(&config, &edit)?.unwrap_or(empty);
+                    config.insert("presets".into(), presets);
+                    (
+                        "activePresetGroupId",
+                        serde_json::value::to_raw_value(&edit.active_preset_group_id),
+                    )
+                }
+            };
+            let value = value.map_err(|error| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "write_failed".into(),
                     error.to_string(),
                 )
             })?;
-            config.insert("commands".into(), &commands);
+            config.insert(key.into(), &value);
             let data = serde_json::to_vec(&config).map_err(|error| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -4388,23 +4687,28 @@ async fn write_user_config(
                     error.to_string(),
                 )
             })?;
-            return atomic_write(&path, &data);
+            return atomic_write(&path, &data).map(|_| None);
         }
-        if !matches!(
-            serde_json::from_slice(&body),
-            Ok(serde_json::Value::Object(_))
-        ) {
-            return Err((
+        let object: ConfigObject = serde_json::from_slice(&body).map_err(|_| {
+            (
                 StatusCode::BAD_REQUEST,
                 "invalid_config".into(),
                 "User configuration must be a JSON object".into(),
-            ));
-        }
-        atomic_write(&path, &body)
+            )
+        })?;
+        atomic_write(&path, &body).map(|_| Some(group_revision(&object)))
     })
     .await
     {
-        Ok(Ok(())) => Json(serde_json::json!({ "success": true })).into_response(),
+        Ok(Ok(revision)) => {
+            let mut response = Json(serde_json::json!({ "success": true })).into_response();
+            if let Some(value) = revision.and_then(|v| v.parse().ok()) {
+                response
+                    .headers_mut()
+                    .insert("vibeterm-group-revision", value);
+            }
+            response
+        }
         Ok(Err((status, code, message))) => json_error(&code, &message, status),
         Err(error) => json_error(
             "write_failed",
@@ -4417,6 +4721,8 @@ async fn write_user_config(
 // ─── GET/POST /api/goal-workspace ─────────────────────────────────────────
 
 const GOAL_WORKSPACE_VERSION: u8 = 1;
+const GOAL_EDITS: &str = "application/vnd.vibeterm.goal-edits+json";
+const MAX_GOAL_EDIT_BYTES: usize = 32 * 1024;
 const MAX_GOAL_BODY_BYTES: usize = 50 * 1024 * 1024;
 static GOAL_WORKSPACE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -4430,17 +4736,20 @@ fn goal_workspace_lock() -> Result<std::sync::MutexGuard<'static, ()>, ApiError>
     })
 }
 
-fn goal_workspace_etag(workspace: &GoalWorkspace) -> Result<String, ApiError> {
-    let body = serde_json::to_vec(workspace).map_err(|error| {
+fn goal_workspace_json(workspace: &GoalWorkspace) -> Result<Vec<u8>, ApiError> {
+    serde_json::to_vec(workspace).map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            "serialize_failed".to_string(),
+            "serialize_failed".into(),
             error.to_string(),
         )
-    })?;
+    })
+}
+
+fn goal_workspace_etag(body: &[u8]) -> String {
     let mut hasher = DefaultHasher::new();
     body.hash(&mut hasher);
-    Ok(format!("\"{:016x}\"", hasher.finish()))
+    format!("\"{:016x}\"", hasher.finish())
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -4517,6 +4826,152 @@ struct GoalWorkspace {
     templates: Vec<GoalTemplate>,
     working_copies: Vec<GoalWorkingCopy>,
     active_item: Option<GoalActiveItem>,
+}
+
+// A field may be absent, but an explicitly supplied value must have its
+// declared type. In particular a null title must not silently become a no-op.
+fn present_goal_field<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GoalVariableEdit {
+    index: usize,
+    name: String,
+    value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum GoalVariableEdits<V> {
+    Replace(Vec<V>),
+    Single(GoalVariableEdit),
+}
+
+#[derive(Deserialize)]
+#[serde(
+    rename_all = "camelCase",
+    deny_unknown_fields,
+    bound(deserialize = "V: Deserialize<'de>")
+)]
+struct GoalFields<V> {
+    #[serde(default, deserialize_with = "present_goal_field")]
+    title: Option<String>,
+    #[serde(default, deserialize_with = "present_goal_field")]
+    body: Option<String>,
+    #[serde(default, deserialize_with = "present_goal_field")]
+    variables: Option<GoalVariableEdits<V>>,
+    #[serde(default, deserialize_with = "present_goal_field")]
+    updated_at: Option<String>,
+    #[serde(default, deserialize_with = "present_goal_field")]
+    content_revision: Option<u64>,
+}
+
+impl<V> GoalFields<V> {
+    fn apply(
+        self,
+        title: &mut String,
+        body: &mut String,
+        variables: &mut Vec<V>,
+        updated: &mut String,
+        revision: Option<&mut Option<u64>>,
+        variable_value: fn(&mut V) -> (&str, &mut String),
+    ) -> Result<(), String> {
+        if let Some(value) = self.content_revision {
+            *revision.ok_or("Only working copies have a content revision")? = Some(value);
+        }
+        if let Some(value) = self.title {
+            *title = value;
+        }
+        if let Some(value) = self.body {
+            *body = value;
+        }
+        match self.variables {
+            Some(GoalVariableEdits::Replace(all)) => *variables = all,
+            Some(GoalVariableEdits::Single(edit)) => {
+                let variable = variables
+                    .get_mut(edit.index)
+                    .ok_or("Unknown variable index")?;
+                let (name, value) = variable_value(variable);
+                if name != edit.name {
+                    return Err("Variable name does not match its index".into());
+                }
+                *value = edit.value;
+            }
+            None => {}
+        }
+        if let Some(value) = self.updated_at {
+            *updated = value;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
+enum GoalEdit {
+    Select {
+        #[serde(deserialize_with = "Option::deserialize")]
+        item: Option<GoalActiveItem>,
+    },
+    Template {
+        id: String,
+        fields: GoalFields<GoalVariableDefinition>,
+    },
+    Copy {
+        id: String,
+        fields: GoalFields<GoalVariableValue>,
+    },
+}
+
+fn apply_goal_edits(workspace: &mut GoalWorkspace, edits: Vec<GoalEdit>) -> Result<(), String> {
+    let mut selected = false;
+    let mut edited = false;
+    for edit in edits {
+        match edit {
+            GoalEdit::Select { item } if !selected => {
+                workspace.active_item = item;
+                selected = true;
+            }
+            GoalEdit::Template { id, fields } if !edited => {
+                let item = workspace
+                    .templates
+                    .iter_mut()
+                    .find(|t| t.id == id)
+                    .ok_or("Unknown template ID")?;
+                fields.apply(
+                    &mut item.title,
+                    &mut item.body,
+                    &mut item.variables,
+                    &mut item.updated_at,
+                    None,
+                    |v| (&v.name, &mut v.default_value),
+                )?;
+                edited = true;
+            }
+            GoalEdit::Copy { id, fields } if !edited => {
+                let item = workspace
+                    .working_copies
+                    .iter_mut()
+                    .find(|t| t.id == id)
+                    .ok_or("Unknown copy ID")?;
+                fields.apply(
+                    &mut item.title,
+                    &mut item.body,
+                    &mut item.variables,
+                    &mut item.updated_at,
+                    Some(&mut item.content_revision),
+                    |v| (&v.name, &mut v.value),
+                )?;
+                edited = true;
+            }
+            _ => return Err("A patch can edit one item and select one active item".into()),
+        }
+    }
+    validate_goal_workspace(workspace)
 }
 
 impl GoalWorkspace {
@@ -5230,26 +5685,51 @@ fn load_or_create_goal_workspace(
     }
 }
 
-async fn api_get_goal_workspace() -> Response {
+async fn api_get_goal_workspace(headers: axum::http::HeaderMap) -> Response {
+    // Only opt in to the explicit media type. Wildcards and zero-quality
+    // preferences continue to get the regular workspace JSON.
+    let dictionary = headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|h| h.to_str().ok())
+        .flat_map(|h| h.split(','))
+        .any(|range| range.trim().eq_ignore_ascii_case(goal_dictionary::MEDIA));
     let workspace_path = match goal_workspace_path() {
         Ok(path) => path,
         Err((status, code, message)) => return json_error(&code, &message, status),
     };
     let legacy_path = user_config_path();
     match tokio::task::spawn_blocking(move || {
-        let _guard = goal_workspace_lock()?;
-        let workspace = load_or_create_goal_workspace(&workspace_path, &legacy_path)?;
-        let etag = goal_workspace_etag(&workspace)?;
-        Ok::<_, ApiError>((workspace, etag))
+        let workspace = {
+            let _guard = goal_workspace_lock()?;
+            load_or_create_goal_workspace(&workspace_path, &legacy_path)?
+        };
+        let body = goal_workspace_json(&workspace)?;
+        let etag = goal_workspace_etag(&body);
+        let packed = dictionary
+            .then(|| goal_dictionary::encode(&workspace, body.len()))
+            .flatten();
+        let (body, media) = match packed {
+            Some(bytes) => (bytes, goal_dictionary::MEDIA),
+            None => (body, "application/json"),
+        };
+        Ok::<_, ApiError>((body, etag, media))
     })
     .await
     {
-        Ok(Ok((workspace, etag))) => (
+        Ok(Ok((body, etag, media))) => (
             [
                 (header::ETAG, etag),
-                (header::CACHE_CONTROL, "no-store".to_string()),
+                (header::CACHE_CONTROL, "no-store".into()),
+                (header::CONTENT_TYPE, media.into()),
+                (header::VARY, "Accept, Accept-Encoding".into()),
+                (header::ACCEPT_ENCODING, "gzip, identity".into()),
+                (
+                    header::HeaderName::from_static("accept-patch"),
+                    GOAL_EDITS.into(),
+                ),
             ],
-            Json(workspace),
+            body,
         )
             .into_response(),
         Ok(Err((status, code, message))) => json_error(&code, &message, status),
@@ -5261,69 +5741,129 @@ async fn api_get_goal_workspace() -> Response {
     }
 }
 
+enum GoalSave {
+    Replace { pretty: Vec<u8>, etag: String },
+    Patch(Vec<GoalEdit>),
+}
+
+fn prepare_goal_save(body: axum::body::Bytes, patch: bool) -> Result<GoalSave, ApiError> {
+    let invalid_json = |error: serde_json::Error| {
+        (
+            StatusCode::BAD_REQUEST,
+            "invalid_json".into(),
+            error.to_string(),
+        )
+    };
+    if patch {
+        return serde_json::from_slice(&body)
+            .map(GoalSave::Patch)
+            .map_err(invalid_json);
+    }
+    let workspace: GoalWorkspace = serde_json::from_slice(&body).map_err(invalid_json)?;
+    drop(body);
+    validate_goal_workspace(&workspace)
+        .map_err(|m| (StatusCode::BAD_REQUEST, "invalid_workspace".into(), m))?;
+    Ok(GoalSave::Replace {
+        etag: goal_workspace_etag(&goal_workspace_json(&workspace)?),
+        pretty: goal_workspace_pretty(&workspace)?,
+    })
+}
+
+fn goal_workspace_pretty(workspace: &GoalWorkspace) -> Result<Vec<u8>, ApiError> {
+    serde_json::to_vec_pretty(workspace).map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "serialize_failed".into(),
+            error.to_string(),
+        )
+    })
+}
+
 async fn api_set_goal_workspace(req: Request) -> Response {
+    let patch = req.method() == Method::PATCH;
+    if patch
+        && !req
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(';').next())
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case(GOAL_EDITS))
+    {
+        return json_error(
+            "unsupported_patch",
+            "Expected a goal workspace edit",
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        );
+    }
     let expected_revision = req
         .headers()
         .get(header::IF_MATCH)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let body = match axum::body::to_bytes(req.into_body(), MAX_GOAL_BODY_BYTES).await {
+    let limit = if patch {
+        MAX_GOAL_EDIT_BYTES
+    } else {
+        MAX_GOAL_BODY_BYTES
+    };
+    let body = match axum::body::to_bytes(req.into_body(), limit).await {
         Ok(body) => body,
         Err(_) => {
             return json_error(
                 "body_too_large",
-                "Workspace exceeds the 50 MB limit",
+                if patch {
+                    "Edit exceeds the 32 KiB limit"
+                } else {
+                    "Workspace exceeds the 50 MB limit"
+                },
                 StatusCode::PAYLOAD_TOO_LARGE,
-            );
+            )
         }
     };
-    let workspace: GoalWorkspace = match serde_json::from_slice(&body) {
-        Ok(workspace) => workspace,
-        Err(error) => {
-            return json_error(
-                "invalid_json",
-                &format!("Invalid workspace JSON: {error}"),
-                StatusCode::BAD_REQUEST,
-            );
-        }
-    };
-    if let Err(message) = validate_goal_workspace(&workspace) {
-        return json_error("invalid_workspace", &message, StatusCode::BAD_REQUEST);
-    }
-    let body = match serde_json::to_vec_pretty(&workspace) {
-        Ok(body) => body,
-        Err(error) => {
-            return json_error(
-                "serialize_failed",
-                &error.to_string(),
-                StatusCode::INTERNAL_SERVER_ERROR,
-            );
-        }
-    };
-    let Some(expected_revision) = expected_revision else {
-        return json_error(
-            "workspace_revision_required",
-            "工作台页面版本已过期，请保留本页内容，重新加载后再保存",
-            StatusCode::PRECONDITION_REQUIRED,
-        );
-    };
-    let path = match goal_workspace_path() {
-        Ok(path) => path,
-        Err((status, code, message)) => return json_error(&code, &message, status),
-    };
-    let legacy_path = user_config_path();
     match tokio::task::spawn_blocking(move || {
+        let save = prepare_goal_save(body, patch)?;
+        let expected_revision = expected_revision.ok_or_else(|| {
+            (
+                StatusCode::PRECONDITION_REQUIRED,
+                "workspace_revision_required".into(),
+                "工作台页面版本已过期，请保留本页内容，重新加载后再保存".into(),
+            )
+        })?;
+        let path = goal_workspace_path()?;
+        let legacy_path = user_config_path();
         let _guard = goal_workspace_lock()?;
-        let current = load_or_create_goal_workspace(&path, &legacy_path)?;
-        if goal_workspace_etag(&current)? != expected_revision {
+        let mut current = load_or_create_goal_workspace(&path, &legacy_path)?;
+        if goal_workspace_etag(&goal_workspace_json(&current)?) != expected_revision {
             return Err((
                 StatusCode::CONFLICT,
                 "workspace_conflict".to_string(),
                 "其他页面或 Agent 已更新工作台，本页修改尚未覆盖服务器，请合并后保存".to_string(),
             ));
         }
-        atomic_write(&path, &body)?;
-        goal_workspace_etag(&workspace)
+        let (pretty, etag) = match save {
+            GoalSave::Replace { pretty, etag } => (pretty, etag),
+            GoalSave::Patch(edits) => {
+                if edits.is_empty() {
+                    return Ok(expected_revision);
+                }
+                apply_goal_edits(&mut current, edits)
+                    .map_err(|m| (StatusCode::BAD_REQUEST, "invalid_workspace".into(), m))?;
+                let json = goal_workspace_json(&current)?;
+                if json.len() > MAX_GOAL_BODY_BYTES {
+                    return Err((
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "body_too_large".into(),
+                        "Workspace exceeds the 50 MB limit".into(),
+                    ));
+                }
+                let etag = goal_workspace_etag(&json);
+                if etag == expected_revision {
+                    return Ok(etag);
+                }
+                (goal_workspace_pretty(&current)?, etag)
+            }
+        };
+        atomic_write(&path, &pretty)?;
+        Ok::<_, ApiError>(etag)
     })
     .await
     {
@@ -6314,6 +6854,87 @@ mod tests {
         assert!(update_tmux_snapshot(&state, command_changed));
     }
 
+    #[tokio::test]
+    async fn herdr_sse_sends_the_initial_snapshot_before_updates_that_arrive_during_connect() {
+        let state = AppState::new("bash", PathBuf::from("."));
+        publish_herdr_snapshot(&state, serde_json::json!({"seq":1}));
+        let mut body = build_router(state.clone()).oneshot(
+            Request::builder().uri("/api/events?mux=herdr").body(Body::empty()).unwrap()
+        ).await.unwrap().into_body();
+        publish_herdr_snapshot(&state, serde_json::json!({"seq":2}));
+        publish_herdr_snapshot(&state, serde_json::json!({"seq":3}));
+        for seq in [1, 2, 3] {
+            let frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
+            let data = std::str::from_utf8(&frame).unwrap().trim().strip_prefix("data: ").unwrap();
+            let event: serde_json::Value = serde_json::from_str(data).unwrap();
+            assert_eq!(event["herdr"]["seq"], seq);
+        }
+    }
+
+    #[test]
+    fn tmux_git_status_matches_the_individual_queries() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let repo = root.join("repo\nwith a newline");
+        let nested = repo.join("subdir");
+        let bare = root.join("bare");
+        std::fs::create_dir_all(&nested).unwrap();
+        let git = |args: &[&str]| {
+            let output = StdCommand::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        let check = |path: &Path| {
+            let cwd = path.to_str().unwrap().to_owned();
+            let (expected_path, expected_branch) = if is_git_repo(&cwd) {
+                let root = get_git_root(&cwd);
+                let branch = get_branch(&root);
+                (root, branch)
+            } else {
+                (cwd.clone(), String::new())
+            };
+            assert_eq!(tmux_git_status(cwd), (expected_path, expected_branch));
+        };
+        git(&["init", "-q", "-b", "initial"]);
+        git(&["init", "-q", "--bare", bare.to_str().unwrap()]);
+        check(&root);
+        check(&root.join("gone"));
+        check(&bare);
+        check(&repo);
+        check(&nested);
+        git(&[
+            "-c",
+            "user.name=lab",
+            "-c",
+            "user.email=lab@example.org",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ]);
+        check(&nested);
+        check(&repo.join(".git"));
+        git(&["checkout", "-q", "--detach"]);
+        check(&nested);
+        let worktree = root.join("linked");
+        git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            worktree.to_str().unwrap(),
+        ]);
+        check(&worktree);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn tmux_scanner_runs_immediately_then_every_five_seconds() {
         let state = AppState::new("zsh", PathBuf::from("."));
@@ -6336,7 +6957,7 @@ mod tests {
             }),
         );
 
-        while get_tmux_snapshot(&state).sessions.is_empty() {
+        while get_tmux_snapshot(&state).data.sessions.is_empty() {
             tokio::task::yield_now().await;
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -6461,14 +7082,14 @@ mod user_config_tests {
         );
         let saved = br#"{"presetGroups":[{"id":"a","label":"test","presets":[]}]}"#;
         assert_eq!(
-            write_user_config(path.clone(), saved.as_slice().into(), false)
+            write_user_config(path.clone(), saved.as_slice().into(), None)
                 .await
                 .status(),
             StatusCode::OK
         );
         for invalid in [b"{".as_slice(), b"[]", b"null"] {
             assert_eq!(
-                write_user_config(path.clone(), invalid.to_vec().into(), false)
+                write_user_config(path.clone(), invalid.to_vec().into(), None)
                     .await
                     .status(),
                 StatusCode::BAD_REQUEST

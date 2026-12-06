@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "npm run build:goal && vite",
     "build:goal": "tailwindcss -i src/styles/goal-board.css -o public/goal-board-mobile.css --content public/goal-board.html --minify",
-    "build": "npm run build:goal && tsc -b && vite build && node precompress.mjs",
+    "build": "tsc -b && node build.mjs",
     "preview": "vite preview",
     "test": "vitest run"
   },

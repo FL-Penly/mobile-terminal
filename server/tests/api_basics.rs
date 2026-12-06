@@ -646,3 +646,146 @@ async fn config_commands_patch_preserves_current_disk_fields_and_rejects_invalid
         assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
     }
 }
+
+#[tokio::test]
+#[serial]
+async fn grouped_config_prefix_is_an_exact_utf8_byte_count_before_templates() {
+    use flate2::read::GzDecoder;
+    use http_body_util::BodyExt;
+    use std::io::Read;
+
+    let home = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::set(&[("HOME", home.path().to_str().unwrap())]);
+    let path = home.path().join(".vibeterm.json");
+    let app = test_app();
+    let route = "/api/user-config?view=grouped";
+    let header = "vibeterm-commands-prefix";
+    let commands = json!([{"label":"命令 🧪", "cmd":"a\nb,]}", "autoEnter":false}]);
+    let config =
+        json!({"AAA":"x".repeat(70 * 1024),"commands":commands, "activePresetGroupId":"a"});
+    std::fs::write(&path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+    for encoding in ["gzip", "identity"] {
+        let res = static_request(app.clone(), route, &[("accept-encoding", encoding)]).await;
+        let len: usize = res.headers()[header].to_str().unwrap().parse().unwrap();
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        let raw = if encoding == "gzip" {
+            let mut buf = Vec::new();
+            GzDecoder::new(&body[..]).read_to_end(&mut buf).unwrap();
+            buf
+        } else {
+            body.to_vec()
+        };
+        let mut first = raw[..len].to_vec();
+        first.push(b'}');
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&first).unwrap(),
+            json!({"commands": commands})
+        );
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&raw).unwrap(),
+            config
+        );
+    }
+    assert!(send_get(app.clone(), "/api/user-config")
+        .await
+        .headers()
+        .get(header)
+        .is_none());
+    for data in [
+        json!({"commands":[]}),
+        json!({"commands": ["w".repeat(70000)]}),
+    ] {
+        std::fs::write(&path, data.to_string()).unwrap();
+        assert!(send_get(app.clone(), route)
+            .await
+            .headers()
+            .get(header)
+            .is_none());
+    }
+    std::fs::write(&path, json!({"presets":["x".repeat(25000)]}).to_string()).unwrap();
+    assert_eq!(send_get(app, route).await.headers()[header], "0");
+}
+
+#[tokio::test]
+#[serial]
+async fn selection_changes_only_the_active_id_and_mirrors_the_current_disk_group() {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+    let home = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::set(&[("HOME", home.path().to_str().unwrap())]);
+    let path = home.path().join(".vibeterm.json");
+    let app = test_app();
+    let response = send_get(app.clone(), "/api/user-config?view=grouped").await;
+    assert_eq!(
+        response.headers()["accept-patch"],
+        "application/vnd.vibeterm.commands+json"
+    );
+    let media = response.headers()["vibeterm-group-patch"].to_str().unwrap();
+    let patch = |data| {
+        app.clone().oneshot(
+            Request::patch("/api/user-config")
+                .header("content-type", media)
+                .body(Body::from(serde_json::to_vec(&data).unwrap()))
+                .unwrap(),
+        )
+    };
+    let selection = json!({"activePresetGroupId":"b"});
+    let disk = r#"{"commands":["external"],"large":12345678901234567890123456,"presetGroups":[{"id":"a","presets":[]},{"id":"b","presets":[{"text":"external","extra":12345678901234567890123456}]}],"activePresetGroupId":"a"}"#;
+    std::fs::write(&path, disk).unwrap();
+    for _ in 0..2 {
+        assert_eq!(patch(selection.clone()).await.unwrap().status(), 200);
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(after.matches("12345678901234567890123456").count(), 3);
+        let value: serde_json::Value = serde_json::from_str(&after).unwrap();
+        assert_eq!(value["commands"], json!(["external"]));
+        assert_eq!(value["activePresetGroupId"], "b");
+        assert_eq!(value["presets"], value["presetGroups"][1]["presets"]);
+    }
+    for groups in [
+        json!([{"id":"a","presets":[]}]),
+        json!([{"id":"b","presets":[]},{"id":"b","presets":[]}]),
+    ] {
+        let content = json!({"presetGroups":groups}).to_string();
+        std::fs::write(&path, &content).unwrap();
+        assert_eq!(patch(selection.clone()).await.unwrap().status(), 409);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+    }
+
+    let groups = json!([null, {"presets":[{"text":"generated"}]}, {"id":"  spaced  ","presets":[1]},
+        {"id":"dup","presets":[2]}, {"id":"dup","presets":[3]}]);
+    std::fs::write(&path, json!({"presetGroups":groups}).to_string()).unwrap();
+    let fetched = send_get(app.clone(), "/api/user-config?view=grouped").await;
+    let rev = fetched.headers()["vibeterm-group-revision"]
+        .to_str()
+        .unwrap();
+    for (id, index, presets) in [
+        ("group-1", 0, json!([{"text":"generated"}])),
+        ("group-2", 0, json!([{"text":"generated"}])),
+        ("spaced", 1, json!([1])),
+        ("dup", 2, json!([2])),
+    ] {
+        let request = json!({"activePresetGroupId":id,"groupIndex":index,"groupRevision":rev});
+        assert_eq!(patch(request).await.unwrap().status(), 200);
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["activePresetGroupId"], id);
+        assert_eq!(value["presets"], presets);
+        assert_eq!(value["presetGroups"], groups);
+    }
+    std::fs::write(&path, disk).unwrap();
+    assert_eq!(
+        patch(json!({"activePresetGroupId":"spaced","groupIndex":1,"groupRevision":rev}))
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    assert_eq!(
+        patch(json!({"activePresetGroupId":"b","commands":[]}))
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), disk);
+}

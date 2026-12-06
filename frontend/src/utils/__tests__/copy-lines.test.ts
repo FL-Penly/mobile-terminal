@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { isCommandLine, isErrorLine, readLogicalLines, trimTrailingBlankLines, type BufferLike, type BufferLineLike } from '../copy-lines'
+import { countLogicalLinesBefore, isCommandLine, isErrorLine, readLogicalLines, trimTrailingBlankLines, type BufferLike, type BufferLineLike } from '../copy-lines'
 
 const COLS = 10
 
@@ -44,6 +44,13 @@ describe('readLogicalLines', () => {
     const rows = [row('tail', true), row('one'), row('two'), row('three')]
     expect(readLogicalLines(buffer(rows))).toEqual(['tail', 'one', 'two', 'three'])
     expect(readLogicalLines(buffer(rows), 1, 2)).toEqual(['one', 'two'])
+  })
+
+  it('counts the scrolled offset even when the first or current row wraps', () => {
+    const snapshot = buffer([row('tail', true), row('one'), row('two', true), row('three')])
+    for (let y = 0; y <= snapshot.length; y++) {
+      expect(countLogicalLinesBefore(snapshot, y)).toBe(readLogicalLines(snapshot, 0, y - 1).length)
+    }
   })
 
   it('does not join across the end of the requested range', () => {

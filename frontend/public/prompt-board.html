@@ -531,6 +531,7 @@
   </div>
   <div class="toast" id="toast"></div>
 
+<script src="/board-transfer.js"></script>
 <script>
 const API = '/api/user-config';
 const DUMP_API = '/api/dump-file';
@@ -541,6 +542,19 @@ const VARIABLE_LINE_RE = /^(\s*)([A-Z][A-Z0-9_]*)\s*=\s*(.*)$/;
 const DERIVED_VARIABLE_KEYS = new Set(['TEST_SCENE_DIR', 'TEST_REPORT_FILE']);
 const VARIABLE_EXPRESSION_RE = /\$\{[^}]+}/;
 let config = { commands: [], presets: [], presetGroups: [], activePresetGroupId: DEFAULT_GROUP_ID };
+let gzipUploads = false;
+const groupPatch = 'application/vnd.vibeterm.active-group+json';
+let acceptsSelection = false;
+let selectionDowngraded = false;
+let groupRevision = null;
+let pendingSave = null;
+let saveDone = null;
+let edits = 0;
+let savedEdits = 0;
+let changeNumber = 0;
+let loadNumber = 0;
+let savedGroupId;
+let saveFailed = false;
 let selectedGroupId = DEFAULT_GROUP_ID;
 let selectedPrompt = -1;
 let groupDragFrom = -1;
@@ -591,10 +605,6 @@ function extractPromptVariables(text) {
     .filter(Boolean);
 }
 
-function getGroupVariableKeys(group) {
-  return getGroupVariables(group).all.map(variable => variable.key);
-}
-
 function isDerivedVariable(variable) {
   return DERIVED_VARIABLE_KEYS.has(variable.key) || VARIABLE_EXPRESSION_RE.test(variable.value);
 }
@@ -621,18 +631,6 @@ function getGroupVariables(group) {
     editable: all.filter(variable => !variable.derived),
     derived: all.filter(variable => variable.derived),
   };
-}
-
-function getEditableVariableValues(group) {
-  const values = {};
-  if (!group) return values;
-  group.presets.forEach(preset => {
-    extractPromptVariables(preset.text).forEach(variable => {
-      if (isDerivedVariable(variable)) return;
-      if (!(variable.key in values)) values[variable.key] = variable.value;
-    });
-  });
-  return values;
 }
 
 function sanitizeVariableValue(value) {
@@ -745,37 +743,118 @@ function ensureSelection() {
   }
 }
 
+function stableGroupIds(groups) {
+  const ids = new Set();
+  return Array.isArray(groups) && groups.length > 0 && groups.every(group => {
+    if (!isRecord(group) || typeof group.id !== 'string' || !group.id || group.id.trim() !== group.id
+      || ids.has(group.id) || !Array.isArray(group.presets)) return false;
+    ids.add(group.id);
+    return true;
+  });
+}
+
+function rememberGroupRevision(stable, response) {
+  groupRevision = stable ? null : response.headers.get('vibeterm-group-revision');
+  if (!stable && !groupRevision) acceptsSelection = false;
+}
+
 async function load() {
+  const request = ++loadNumber;
+  const version = changeNumber;
+  if (saveDone) {
+    await saveDone;
+    if (saveFailed || request !== loadNumber || version !== changeNumber) return;
+  }
   setStatus('加载中...');
   try {
     const res = await fetch(API + '?view=grouped', { cache: 'no-store' });
     if (!res.ok) throw new Error('bad status');
     const data = await res.json();
+    if (request !== loadNumber || version !== changeNumber) return;
+    gzipUploads = acceptsBoardGzip(res);
+    acceptsSelection = res.headers.get('vibeterm-group-patch') === groupPatch;
+    selectionDowngraded = false;
+    rememberGroupRevision(stableGroupIds(data.presetGroups), res);
     config = normalize(data);
     selectedGroupId = config.activePresetGroupId;
+    savedGroupId = selectedGroupId;
+    savedEdits = edits;
+    saveFailed = false;
+    window.removeEventListener('beforeunload', guardUnsaved);
     selectedPrompt = currentGroup()?.presets.length ? 0 : -1;
     ensureSelection();
     setStatus('已同步', 'ok');
     render();
   } catch (e) {
-    setStatus('读取失败', 'err');
+    if (request === loadNumber && version === changeNumber) setStatus('读取失败', 'err');
   }
 }
 
-async function save() {
+function guardUnsaved(event) {
+  event.preventDefault();
+  event.returnValue = '';
+}
+
+async function flushSaves() {
+  try {
+    while (pendingSave) {
+      const job = pendingSave;
+      pendingSave = null;
+      try {
+        let res;
+        if (job.selection && (acceptsSelection || selectionDowngraded) && job.edits === savedEdits) {
+          const body = { activePresetGroupId: job.id };
+          if (groupRevision) {
+            body.groupRevision = groupRevision;
+            body.groupIndex = job.index;
+          }
+          if (acceptsSelection) res = await fetch(API, { method: 'PATCH', headers: { 'Content-Type': groupPatch },
+            body: JSON.stringify(body), signal: AbortSignal.timeout(3000) });
+          if (!res || res.status === 405 || res.status === 415) {
+            const fresh = await fetch(API, { cache: 'no-store' });
+            if (!fresh.ok) throw new Error('读取失败');
+            acceptsSelection = fresh.headers.get('vibeterm-group-patch') === groupPatch;
+            selectionDowngraded = !acceptsSelection;
+            gzipUploads = acceptsBoardGzip(fresh);
+            const { legacyGroupSelection } = await import('./config-raw.js');
+            const merged = legacyGroupSelection(await fresh.text(), job.id, 'board');
+            res = await postBoardJson(API, merged, acceptsBoardGzip(fresh));
+            if (res.ok && !pendingSave) {
+              config = normalize(JSON.parse(merged));
+              render();
+            }
+          }
+        } else {
+          res = await postBoardJson(API, job.full, gzipUploads);
+          if (res.ok && job.edits !== savedEdits) rememberGroupRevision(job.stable, res);
+        }
+        if (!res.ok) throw new Error(job.selection && res.status === 409 ? '分组已变更，请刷新后重新选择' : '保存失败');
+        savedEdits = job.edits;
+        savedGroupId = job.id;
+        saveFailed = false;
+        if (!pendingSave) setStatus('已同步', 'ok');
+      } catch (e) {
+        saveFailed = true;
+        if (!pendingSave) setStatus(e.message === '分组已变更，请刷新后重新选择' ? e.message : '保存失败', 'err');
+      }
+    }
+  } finally {
+    saveDone = null;
+    if (!saveFailed) window.removeEventListener('beforeunload', guardUnsaved);
+  }
+}
+
+function save(selection = false) {
+  selection = selection === true;
+  if (selection && !saveDone && !saveFailed && savedEdits === edits && savedGroupId === selectedGroupId) return;
+  if (!selection) edits++;
+  changeNumber++;
   setStatus('保存中...');
   syncLegacyPresets();
-  try {
-    const res = await fetch(API, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(config),
-    });
-    if (!res.ok) throw new Error('bad status');
-    setStatus('已同步', 'ok');
-  } catch (e) {
-    setStatus('保存失败', 'err');
-  }
+  pendingSave = { selection, id: selectedGroupId, index: currentGroupIndex(), edits, stable: selection ? !groupRevision : stableGroupIds(config.presetGroups),
+    full: selection && (acceptsSelection || selectionDowngraded) && savedEdits === edits ? null : JSON.stringify(config) };
+  window.addEventListener('beforeunload', guardUnsaved);
+  if (!saveDone) saveDone = flushSaves();
 }
 
 function render() {
@@ -810,7 +889,7 @@ function renderGroups() {
       selectedPrompt = group.presets.length ? 0 : -1;
       variablePanelOpen = false;
       render();
-      save();
+      save(true);
     });
     row.addEventListener('dragstart', (e) => {
       groupDragFrom = idx;
@@ -876,10 +955,11 @@ function renderPromptPane() {
   variableBtn.className = 'icon-btn';
   variableBtn.title = '编辑当前分组变量';
   variableBtn.textContent = 'V';
-  variableBtn.disabled = getGroupVariableKeys(group).length === 0;
+  const variables = getGroupVariables(group);
+  variableBtn.disabled = variables.all.length === 0;
   variableBtn.addEventListener('click', () => {
     variablePanelOpen = !variablePanelOpen;
-    renderPromptPane();
+    renderVariablePanel(variables);
   });
 
   const deleteBtn = document.createElement('button');
@@ -889,8 +969,9 @@ function renderPromptPane() {
   deleteBtn.addEventListener('click', removeGroup);
 
   head.append(nameInput, variableBtn, addBtn, deleteBtn);
-  renderVariablePanel();
+  renderVariablePanel(variables);
 
+  const labelCounts = new Map();
   group.presets.forEach((preset, idx) => {
     const row = document.createElement('div');
     row.className = 'item prompt-row' + (idx === selectedPrompt ? ' active' : '');
@@ -902,7 +983,10 @@ function renderPromptPane() {
     const label = document.createElement('span');
     label.className = 'label';
     label.textContent = preset.label || '(未命名)';
-    if (getDraft(group, idx)) {
+    const name = preset.label || '';
+    const nth = labelCounts.get(name) || 0;
+    labelCounts.set(name, nth + 1);
+    if (readDraft(JSON.stringify([group.id, name, nth]))) {
       const badge = document.createElement('span');
       badge.className = 'draft-badge';
       badge.textContent = '临时改动';
@@ -915,8 +999,11 @@ function renderPromptPane() {
     row.append(grip, label, preview);
 
     row.addEventListener('click', () => {
+      list.querySelector('.prompt-row.active')?.classList.remove('active');
+      row.classList.add('active');
       selectedPrompt = idx;
-      render();
+      if (variablePanelOpen) renderVariablePanel(variables);
+      renderDetail();
     });
     row.addEventListener('dragstart', (e) => {
       promptDragFrom = idx;
@@ -953,10 +1040,9 @@ function renderPromptPane() {
   list.appendChild(add);
 }
 
-function renderVariablePanel() {
+function renderVariablePanel(variables) {
   const panel = $('variable-panel');
   const group = currentGroup();
-  const variables = getGroupVariables(group);
   panel.innerHTML = '';
   panel.className = 'variable-panel' + (variablePanelOpen ? ' open' : '');
   if (!variablePanelOpen) return;
@@ -966,7 +1052,6 @@ function renderVariablePanel() {
     return;
   }
 
-  const values = getEditableVariableValues(group);
   const head = document.createElement('div');
   head.className = 'variable-head';
   const title = document.createElement('div');
@@ -993,7 +1078,7 @@ function renderVariablePanel() {
     input.className = 'variable-value';
     input.rows = 2;
     input.dataset.key = variable.key;
-    input.value = values[variable.key] || '';
+    input.value = variable.value || '';
     field.append(name, input);
     grid.appendChild(field);
   });
@@ -1075,7 +1160,11 @@ function draftKey(group, index) {
 }
 
 function getDraft(group, index) {
-  const draft = drafts[draftKey(group, index)];
+  return readDraft(draftKey(group, index));
+}
+
+function readDraft(key) {
+  const draft = drafts[key];
   return isRecord(draft) && typeof draft.text === 'string' ? draft : null;
 }
 
@@ -1643,7 +1732,7 @@ function gotoSearchHit(i) {
   variablePanelOpen = false;
   closeSearch();
   render();
-  save();
+  save(true);
   document.querySelector('#prompts .item.active')?.scrollIntoView({ block: 'nearest' });
 }
 
@@ -1687,6 +1776,14 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+document.querySelector('.mode-switch a[href="/goal-board.html"]').addEventListener('click', async event => {
+  if (!saveDone || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey
+    || (event.currentTarget.target && event.currentTarget.target !== '_self')) return;
+  const href = event.currentTarget.href;
+  event.preventDefault();
+  await saveDone;
+  if (!saveFailed) window.location.assign(href);
+});
 $('reload').addEventListener('click', load);
 $('add-group').addEventListener('click', addGroup);
 load();

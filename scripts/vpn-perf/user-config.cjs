@@ -133,4 +133,5 @@ async function main() {
   } finally { await browser.close() }
 }
 
-main().catch(e => { console.error(e); process.exitCode = 1 })
+module.exports = { host, createFixture, limitSharedLink, proxy }
+if (require.main === module) main().catch(e => { console.error(e); process.exitCode = 1 })

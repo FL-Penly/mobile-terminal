@@ -11,7 +11,7 @@ import { useTerminalModes } from '../contexts/ServerEventsContext'
 import { ZerolagInputAddon } from 'xterm-zerolag-input'
 import { CopyModeOverlay } from './CopyModeOverlay'
 import { AltScreenTranscript } from '../utils/alt-screen-transcript'
-import { readLogicalLines, trimTrailingBlankLines } from '../utils/copy-lines'
+import { countLogicalLinesBefore, readLogicalLines, trimTrailingBlankLines } from '../utils/copy-lines'
 import { createTerminalPasteHandler, type PasteResultCapture } from '../utils/terminal-paste'
 import { createTerminalKeyHandler } from '../utils/terminal-key-input'
 import { observeTerminalResize } from '../utils/terminal-resize'
@@ -611,7 +611,7 @@ export const Terminal = () => {
           const buf = isAlt ? term.buffer.active : term.buffer.normal
           lines = readLogicalLines(buf)
           // The view scrolls by logical line, so count the lines above the viewport the same way.
-          viewportLine = isAlt || buf.viewportY >= buf.baseY ? 0 : readLogicalLines(buf, 0, buf.viewportY - 1).length
+          viewportLine = isAlt || buf.viewportY >= buf.baseY ? 0 : countLogicalLinesBefore(buf, buf.viewportY)
         }
 
         // The overlay still opens on an empty screen: tmux and herdr history comes from the server.

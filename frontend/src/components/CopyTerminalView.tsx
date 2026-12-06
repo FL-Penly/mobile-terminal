@@ -100,6 +100,38 @@ const Row = memo(({ index, text, selected, isStart, isEnd, hit, query }: RowProp
 })
 Row.displayName = 'Row'
 
+// A long scrollback can contain thousands of rows. Keep selection drags and
+// stepping between search hits local to the affected blocks of rows.
+const GROUP_SIZE = 64
+interface RowGroupProps {
+  lines: string[]
+  start: number
+  selectedFrom: number
+  selectedTo: number
+  hits: ReadonlySet<number>
+  currentHit: number | undefined
+  query: string
+}
+
+const RowGroup = memo(({ lines, start, selectedFrom, selectedTo, hits, currentHit, query }: RowGroupProps) => {
+  const rows = []
+  for (let index = start; index < Math.min(start + GROUP_SIZE, lines.length); index++) {
+    const hit = hits.has(index) ? (index === currentHit ? 'current' : 'other') : null
+    rows.push(<Row
+      key={index}
+      index={index}
+      text={lines[index]}
+      selected={index >= selectedFrom && index <= selectedTo}
+      isStart={index === selectedFrom}
+      isEnd={index === selectedTo}
+      hit={hit}
+      query={hit ? query : ''}
+    />)
+  }
+  return <>{rows}</>
+})
+RowGroup.displayName = 'RowGroup'
+
 export const CopyTerminalView: React.FC<CopyTerminalViewProps> = ({
   active,
   initialLines,
@@ -204,10 +236,9 @@ export const CopyTerminalView: React.FC<CopyTerminalViewProps> = ({
       return
     }
     const { from, to } = toRange(selection)
-    const picked = lines.slice(from, to + 1)
     onSelectionChange({
       label: `已选 ${rangeSize({ from, to })} 行`,
-      getText: format => formatTerminalText(picked, format),
+      getText: format => formatTerminalText(lines.slice(from, to + 1), format),
       clear: clearSelection,
     })
   }, [selection, dragging, lines, onSelectionChange, clearSelection])
@@ -375,18 +406,21 @@ export const CopyTerminalView: React.FC<CopyTerminalViewProps> = ({
           <div className="px-4 py-10 text-center text-sm text-text-muted">终端里还没有内容</div>
         ) : (
           <div className="py-1">
-            {lines.map((line, index) => (
-              <Row
-                key={index}
-                index={index}
-                text={line}
-                selected={range !== null && index >= range.from && index <= range.to}
-                isStart={range?.from === index}
-                isEnd={range?.to === index}
-                hit={hitSet.has(index) ? (index === currentHit ? 'current' : 'other') : null}
+            {Array.from({ length: Math.ceil(lines.length / GROUP_SIZE) }, (_, group) => {
+              const start = group * GROUP_SIZE
+              const end = start + GROUP_SIZE
+              const selected = range && range.to >= start && range.from < end
+              return <RowGroup
+                key={start}
+                start={start}
+                lines={lines}
+                selectedFrom={selected ? Math.max(start - 1, range.from) : -1}
+                selectedTo={selected ? Math.min(end, range.to) : -1}
+                hits={hitSet}
+                currentHit={currentHit >= start && currentHit < end ? currentHit : undefined}
                 query={query}
               />
-            ))}
+            })}
           </div>
         )}
       </div>

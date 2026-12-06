@@ -103,6 +103,25 @@ describe('CopyModeOverlay', () => {
     expect(screen.getByTestId('copy-preview').textContent).toBe('a.txt b.txt cat a.txt')
   })
 
+  it('keeps only the actual selection handles and search highlights across row groups', () => {
+    const lines = Array.from({ length: 140 }, (_, i) => `output ${i}`)
+    render(<CopyModeOverlay lines={lines} initialScrollLine={0} onClose={vi.fn()} />)
+    dragGutter(134, 2)
+    expect(screen.getByTestId('copy-preview').textContent).toBe(lines.slice(2, 135).join('\n'))
+    expect(screen.getByLabelText('拖动调整起点').closest('[data-row]')).toHaveAttribute('data-row', '2')
+    expect(screen.getByLabelText('拖动调整终点').closest('[data-row]')).toHaveAttribute('data-row', '134')
+    const search = screen.getByPlaceholderText('搜索终端内容…')
+    for (const index of [62, 133]) {
+      // jsdom does not implement scrolling.
+      const row = gutter(index).parentElement!
+      row.scrollIntoView = vi.fn()
+      fireEvent.change(search, { target: { value: lines[index] } })
+      const marks = document.querySelectorAll('[data-row] mark')
+      expect(marks).toHaveLength(1)
+      expect(marks[0].closest('[data-row]')).toHaveAttribute('data-row', String(index))
+    }
+  })
+
   it('moves only the dragged end when a handle is pulled', async () => {
     render(<CopyModeOverlay lines={LOCAL_LINES} initialScrollLine={0} onClose={vi.fn()} />)
     dragGutter(1, 2)

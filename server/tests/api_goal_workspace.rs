@@ -559,3 +559,217 @@ async fn goal_workspace_compresses_large_responses_without_changing_data() {
     flate2::read::GzDecoder::new(bytes.as_ref()).read_to_string(&mut decoded).unwrap();
     assert_eq!(serde_json::from_str::<Value>(&decoded).unwrap(), data);
 }
+
+#[tokio::test]
+#[serial]
+async fn compressed_workspace_saves_preserve_revision_and_decoded_size_checks() {
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::Write;
+
+    let home = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::set(&[("HOME", home.path().to_str().unwrap())]);
+    let response = send_get(test_app(), "/api/goal-workspace").await;
+    assert_eq!(response.headers()["accept-encoding"], "gzip, identity");
+    let revision = response.headers()["etag"].to_str().unwrap();
+    let post = |gzip: Vec<u8>| {
+        test_app().oneshot(
+            Request::post("/api/goal-workspace")
+                .header("content-type", "application/json")
+                .header("if-match", revision)
+                .header("content-encoding", "gzip")
+                .body(Body::from(gzip))
+                .unwrap(),
+        )
+    };
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder
+        .write_all(&serde_json::to_vec(&workspace()).unwrap())
+        .unwrap();
+    let valid = encoder.finish().unwrap();
+    assert_eq!(post(valid.clone()).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(post(valid).await.unwrap().status(), StatusCode::CONFLICT);
+    let mut oversized = GzEncoder::new(Vec::new(), Compression::fast());
+    for _ in 0..801 {
+        oversized.write_all(&[b' '; 64 * 1024]).unwrap();
+    }
+    assert_eq!(
+        post(oversized.finish().unwrap()).await.unwrap().status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(
+        body_json(send_get(test_app(), "/api/goal-workspace").await).await,
+        workspace()
+    );
+}
+
+async fn patch_workspace(body: Value, revision: Option<&str>, content_type: &str) -> Response {
+    let mut req = Request::patch("/api/goal-workspace").header("content-type", content_type);
+    if let Some(tag) = revision {
+        req = req.header("if-match", tag);
+    }
+    test_app()
+        .oneshot(
+            req.body(Body::from(serde_json::to_vec(&body).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[serial]
+async fn goal_patch_checks_version_then_edits_only_existing_items_and_valid_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::set(&[("HOME", dir.path().to_str().unwrap())]);
+    let mut original = workspace();
+    original["workingCopies"][0]["files"] = json!([{"id":"file1","path":"/tmp/goal-1","kind":"goal","label":"first","createdAt":"before","revision":1}]);
+    assert_status(&save_workspace(original.clone()).await, StatusCode::OK);
+    let path = dir.path().join("promptgoal/workspace.json");
+    let start = send_get(test_app(), "/api/goal-workspace").await;
+    let etag = start.headers()["etag"].to_str().unwrap().to_owned();
+    let media = start.headers()["accept-patch"].to_str().unwrap();
+    let edit = json!([
+        {"op":"template","id":"template-1","fields":{"title":"new title","variables":[{"name":"X","defaultValue":"\n🧪"}],"body":"更新"}},
+        {"op":"select","item":{"kind":"template","id":"template-1"}}
+    ]);
+    let changed = patch_workspace(edit.clone(), Some(&etag), media).await;
+    assert_status(&changed, StatusCode::OK);
+    let current = changed.headers()["etag"].to_str().unwrap().to_owned();
+    assert_ne!(current, etag);
+    let disk = std::fs::read(&path).unwrap();
+    let value: Value = serde_json::from_slice(&disk).unwrap();
+    assert_eq!(value["workingCopies"], original["workingCopies"]);
+    assert_eq!(value["templates"][0]["title"], json!("new title"));
+    assert_eq!(
+        value["templates"][0]["variables"],
+        edit[0]["fields"]["variables"]
+    );
+    assert_eq!(value["activeItem"], edit[1]["item"]);
+    assert_eq!(
+        patch_workspace(edit.clone(), Some(&etag), media)
+            .await
+            .status(),
+        409
+    );
+    assert_eq!(
+        patch_workspace(edit.clone(), None, media).await.status(),
+        428
+    );
+    assert_eq!(
+        patch_workspace(edit.clone(), Some(&current), "application/json")
+            .await
+            .status(),
+        415
+    );
+    for invalid in [
+        json!([{"op":"select","item":{"kind":"copy","id":"absent"}}]),
+        json!([{"op":"select"}]),
+        json!([{"op":"copy","id":"absent","fields":{"title":"??"}}]),
+        json!([{"op":"copy","id":"copy-1","fields":{"variables":{"index":0,"name":"wrong","value":"discard"}}}]),
+        json!([{"op":"copy","id":"copy-1","fields":{"files":[]}}]),
+        json!([{"op":"copy","id":"copy-1","fields":{"title":null}}]),
+        json!([{"op":"copy","id":"copy-1","fields":{"variables":[{"name":"A","value":""},{"name":"a","value":""}]}}]),
+        json!([{"op":"template","id":"template-1","fields":{"contentRevision":2}}]),
+        json!([{"op":"select","item":null},{"op":"select","item":null}]),
+        json!([{"op":"edit","id":"template-1"}]),
+    ] {
+        assert_eq!(
+            patch_workspace(invalid, Some(&current), media)
+                .await
+                .status(),
+            400
+        );
+    }
+    let large = json!([{"op":"copy","id":"copy-1","fields":{"body":"x".repeat(32768)}}]);
+    assert_eq!(
+        patch_workspace(large, Some(&current), media).await.status(),
+        413
+    );
+    let noop = patch_workspace(json!([]), Some(&current), media).await;
+    assert_eq!(noop.headers()["etag"].to_str().unwrap(), current);
+    assert_eq!(std::fs::read(&path).unwrap(), disk);
+    let single = json!([{"op":"copy","id":"copy-1","fields":{"variables":{"index":0,"name":"TEST_HINT","value":"small edit"}}}]);
+    let changed = patch_workspace(single, Some(&current), media).await;
+    assert_eq!(changed.status(), 200);
+    let current = changed.headers()["etag"].to_str().unwrap().to_owned();
+    let disk: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        disk["workingCopies"][0]["variables"][0]["value"],
+        "small edit"
+    );
+    assert_eq!(
+        disk["workingCopies"][0]["files"],
+        original["workingCopies"][0]["files"]
+    );
+    let smaller = json!([{"op":"copy","id":"copy-1","fields":{"title":"edited","contentRevision":9,"updatedAt":"new"}}]);
+    let (a, b) = tokio::join!(
+        patch_workspace(smaller, Some(&current), media),
+        post_workspace(original, &current)
+    );
+    let mut statuses = [a.status().as_u16(), b.status().as_u16()];
+    statuses.sort();
+    assert_eq!(statuses, [200, 409]);
+}
+
+#[tokio::test]
+#[serial]
+async fn goal_dictionary_is_opt_in_reversible_and_uses_the_same_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::set(&[("HOME", dir.path().to_str().unwrap())]);
+    const MEDIA: &str = "application/vnd.vibeterm.goal-dict+json";
+    let get = |accept: &str| {
+        test_app().oneshot(
+            Request::get("/api/goal-workspace")
+                .header("accept", accept)
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let small = get(MEDIA).await.unwrap();
+    assert_eq!(small.headers()["content-type"], "application/json");
+    let shared = "中文 / 引号\" 🧪\n".repeat(2200);
+    let mut source = workspace();
+    source["templates"][0]["body"] = json!(shared);
+    source["templates"][0]["variables"][0]["defaultValue"] = json!(shared);
+    source["workingCopies"][0]["body"] = json!(shared);
+    source["workingCopies"][0]["variables"][0]["value"] = json!(shared);
+    source["workingCopies"][0]["contentRevision"] = json!(11);
+    assert_eq!(save_workspace(source.clone()).await.status(), 200);
+    let full = get("*/*").await.unwrap();
+    let tag = full.headers()["etag"].to_str().unwrap().to_owned();
+    assert_eq!(full.headers()["content-type"], "application/json");
+    assert_eq!(body_json(full).await, source);
+    let packed = get(&format!("{MEDIA}, application/json")).await.unwrap();
+    assert_eq!(packed.headers()["etag"].to_str().unwrap(), tag);
+    assert!(packed.headers()["vary"]
+        .to_str()
+        .unwrap()
+        .to_ascii_lowercase()
+        .split(',')
+        .any(|s| s.trim() == "accept"));
+    assert_eq!(packed.headers()["content-type"], MEDIA);
+    let mut wire = body_json(packed).await;
+    assert_eq!(wire[0], json!([shared]));
+    assert_eq!(wire[1]["workingCopies"][0]["contentRevision"], 11);
+    for (group, var_value) in [("templates", "defaultValue"), ("workingCopies", "value")] {
+        assert_eq!(wire[1][group][0]["body"], 0);
+        assert_eq!(wire[1][group][0]["variables"][0][var_value], 0);
+        wire[1][group][0]["body"] = wire[0][0].clone();
+        wire[1][group][0]["variables"][0][var_value] = wire[0][0].clone();
+    }
+    assert_eq!(wire[1], source);
+    assert_eq!(
+        get(&format!("{MEDIA};q=0, application/json"))
+            .await
+            .unwrap()
+            .headers()["content-type"],
+        "application/json"
+    );
+    let mut unique = workspace();
+    unique["templates"][0]["body"] = json!("a".repeat(80000));
+    assert_eq!(post_workspace(unique, &tag).await.status(), 200);
+    assert_eq!(
+        get(MEDIA).await.unwrap().headers()["content-type"],
+        "application/json"
+    );
+}

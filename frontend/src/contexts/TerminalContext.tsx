@@ -622,12 +622,8 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (timeSinceConnect > 30000) {
           const { cols, rows } = dimensionsRef.current
           const resizeMsg = JSON.stringify({ AuthToken: '', columns: cols, rows: rows })
-          const payload = encoder.encode(resizeMsg)
-          const buf = new Uint8Array(payload.length + 1)
-          buf[0] = 0x31
-          buf.set(payload, 1)
           try {
-            ws.send(buf)
+            ws.send(encoder.encode('1' + resizeMsg))
           } catch {
             console.log('[Terminal] Connection stale on visibility change — forcing reconnect')
             ws.close()
@@ -686,13 +682,10 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       return { ok: false, reason: 'disconnected' }
     }
 
-    const payload = encoder.encode(text)
-    const buf = new Uint8Array(payload.length + 1)
-    buf[0] = 0x30
-    buf.set(payload, 1)
+    const buf = encoder.encode('0' + text)
     try {
       ws.send(buf)
-      return { ok: true, byteLength: payload.byteLength }
+      return { ok: true, byteLength: buf.byteLength - 1 }
     } catch (err) {
       console.error('[Terminal] Failed to send input:', err)
       return { ok: false, reason: 'sendFailed' }
@@ -817,11 +810,7 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     dimensionsRef.current = { cols, rows }
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       const resizeMsg = JSON.stringify({ AuthToken: '', columns: cols, rows: rows })
-      const payload = encoder.encode(resizeMsg)
-      const buf = new Uint8Array(payload.length + 1)
-      buf[0] = 0x31
-      buf.set(payload, 1)
-      wsRef.current.send(buf)
+      wsRef.current.send(encoder.encode('1' + resizeMsg))
     }
   }, [])
 

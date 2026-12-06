@@ -1,4 +1,5 @@
 import React, { useState } from 'react'
+import { legacyGroupSelection, rawFieldParts } from '../../public/config-raw.js'
 import { requestSignal, requestTimeout } from '../utils/network-quality'
 
 export interface UserCommand {
@@ -134,60 +135,160 @@ const serializeUserConfig = (config: UserConfig): UserConfig => {
 
 // Only a live document retains the validated response. Each load still checks
 // the server, including after a pane switch or an external edit to the file.
-let lastConfig: { etag: string; config: UserConfig } | undefined
+type CommandListener = (commands: UserCommand[]) => void
+
+interface CommandPreview {
+  commands?: UserCommand[]
+  listeners: Set<CommandListener>
+}
+
+interface ConfigDownload {
+  etag: string | null
+  config: Promise<UserConfig>
+  preview: CommandPreview
+}
+
+let lastConfig: ConfigDownload | undefined
 let acceptsGzip = false
+const groupPatch = 'application/vnd.vibeterm.active-group+json'
+let acceptsGroupPatch = false
+const groupSources = new WeakMap<UserPresetGroup[], { revision: string | null }>()
+
+function recordGroupSource(config: UserConfig, raw: unknown, revision: string | null) {
+  if (!acceptsGroupPatch) return
+  const ids = new Set<string>()
+  const stable = Array.isArray(raw) && raw.length > 0 && raw.every(group => {
+    if (!isRecord(group) || typeof group.id !== 'string' || !group.id || group.id.trim() !== group.id
+      || ids.has(group.id) || !Array.isArray(group.presets)) return false
+    ids.add(group.id)
+    return true
+  })
+  if (stable || revision) groupSources.set(config.presetGroups, { revision: stable ? null : revision })
+}
+
 const commandsPatch = 'application/vnd.vibeterm.commands+json'
 let acceptsCommandsPatch = false
 
-export async function loadUserConfig(): Promise<UserConfig> {
-  const previous = lastConfig
+// When a server loses PATCH support, even a complete JSON.parse/stringify
+// round trip could change opaque extension numbers or nested template fields.
+// The source is already valid JSON. Retain the bytes around the last top-level
+// commands value so a legacy POST can replace that one value.
+const legacyBodies = new WeakMap<UserPresetGroup[], { config: UserConfig; before: string; after: string }>()
+
+async function readConfigBody(res: Response, progress: () => void, preview: CommandPreview, full: boolean, onText?: (text: string) => void): Promise<UserConfig> {
+  const reader = res.body!.getReader()
+  const decoder = new TextDecoder()
+  const chunks: string[] = []
+  const length = res.headers.get('vibeterm-commands-prefix')
+  const size = length ? Number(length) : -1
+  let prefix = Number.isInteger(size) && size > 0 && size <= 65536 ? new Uint8Array(size) : null
+  let offset = 0
+  const publish = (commands: UserCommand[]) => {
+    preview.commands = commands
+    for (const listener of preview.listeners) listener(commands)
+  }
+  if (size === 0) publish(DEFAULT_CONFIG.commands)
+  while (true) {
+    progress()
+    const { value, done } = await reader.read()
+    if (done) break
+    chunks.push(decoder.decode(value, { stream: true }))
+    if (prefix) {
+      const part = value.subarray(0, prefix.length - offset)
+      prefix.set(part, offset)
+      offset += part.length
+      if (offset === prefix.length) {
+        try {
+          const first: unknown = JSON.parse(new TextDecoder().decode(prefix) + '}')
+          if (isRecord(first) && 'commands' in first) {
+            publish(Array.isArray(first.commands) ? readCommands(first.commands) : DEFAULT_CONFIG.commands)
+          }
+        } catch { /* Invalid optional prefix: the complete JSON remains authoritative. */ }
+        prefix = null
+      }
+    }
+  }
+  chunks.push(decoder.decode())
+  const text = chunks.join('')
+  const data: unknown = JSON.parse(text)
+  if (!isRecord(data)) throw new Error('Invalid user configuration')
+  const config = normalizeUserConfig(data)
+  onText?.(text)
+  recordGroupSource(config, data.presetGroups, res.headers.get('vibeterm-group-revision'))
+  if (full) legacyBodies.set(config.presetGroups, { config, ...rawFieldParts(text, 'commands') })
+  return config
+}
+
+export async function loadUserConfig(onCommands?: CommandListener, full = false, onText?: (text: string) => void): Promise<UserConfig> {
+  const previous = full ? undefined : lastConfig
   const controller = new AbortController()
   const timeout = requestTimeout(3000)
   const abort = () => controller.abort()
   let timer = setTimeout(abort, timeout)
+  let download: ConfigDownload | undefined
   try {
-    const res = await fetch('/api/user-config?view=grouped', {
+    const res = await fetch(full ? '/api/user-config' : '/api/user-config?view=grouped', {
       signal: controller.signal,
       cache: 'no-store',
-      headers: previous ? { 'If-None-Match': previous.etag } : undefined,
+      headers: previous?.etag ? { 'If-None-Match': previous.etag } : undefined,
     })
+    acceptsGroupPatch = res.headers.get('vibeterm-group-patch') === groupPatch
     acceptsCommandsPatch = res.headers.get('accept-patch') === commandsPatch
     acceptsGzip = (res.headers.get('accept-encoding') ?? '').split(',').some(value => value.trim() === 'gzip')
-    if (res.status === 304 && previous) return previous.config
-    if (!res.ok || !res.headers.get('content-type')?.includes('application/json') || !res.body) {
-      throw new Error(`Config load failed: HTTP ${res.status}`)
-    }
-    // A large prompt library can take many seconds on a mobile link. Time
-    // out a stalled transfer while permitting one that is still making progress.
-    const reader = res.body.getReader()
-    const decoder = new TextDecoder()
-    const chunks: string[] = []
-    while (true) {
+    if (res.status === 304 && previous) {
+      // A pane switch can validate a download whose templates are still arriving.
       clearTimeout(timer)
-      timer = setTimeout(abort, timeout)
-      const { value, done } = await reader.read()
-      if (done) break
-      chunks.push(decoder.decode(value, { stream: true }))
+      download = previous
+    } else {
+      if (!res.ok || !res.headers.get('content-type')?.includes('application/json') || !res.body) {
+        throw new Error(`Config load failed: HTTP ${res.status}`)
+      }
+      const preview: CommandPreview = { listeners: new Set() }
+      const config = readConfigBody(res, () => {
+        clearTimeout(timer)
+        timer = setTimeout(abort, timeout)
+      }, preview, full, onText)
+      download = { etag: res.headers.get('etag'), config, preview }
+      if (!full) lastConfig = download.etag ? download : undefined
     }
-    chunks.push(decoder.decode())
-    const data: unknown = JSON.parse(chunks.join(''))
-    if (!isRecord(data)) throw new Error('Invalid user configuration')
-    const config = normalizeUserConfig(data)
-    const etag = res.headers.get('etag')
-    lastConfig = etag ? { etag, config } : undefined
-    return config
+    if (onCommands && acceptsCommandsPatch) {
+      if (download.preview.commands) onCommands(download.preview.commands)
+      else download.preview.listeners.add(onCommands)
+    }
+    return await download.config
+  } catch (error) {
+    if (download && download === lastConfig) lastConfig = undefined
+    throw error
   } finally {
     clearTimeout(timer)
+    if (onCommands) download?.preview.listeners.delete(onCommands)
   }
 }
 
-export async function saveUserConfig(config: UserConfig, previous?: UserConfig): Promise<void> {
-  const commandsOnly = acceptsCommandsPatch && previous && previous.commands !== config.commands
-    && previous.presetGroups === config.presetGroups && previous.presets === config.presets
-    && previous.activePresetGroupId === config.activePresetGroupId
-  const json = JSON.stringify(commandsOnly ? { commands: config.commands } : serializeUserConfig(config))
+export type ConfigEdit = UserConfig | Pick<UserConfig, 'commands'>
+
+export function hasPresetSettings(config: ConfigEdit): config is UserConfig {
+  return 'presetGroups' in config
+}
+
+export function samePresetSettings(a: UserConfig, b: UserConfig): boolean {
+  return a.presetGroups === b.presetGroups && a.presets === b.presets && a.activePresetGroupId === b.activePresetGroupId
+}
+
+export class GroupSelectionConflict extends Error {}
+
+export function canPatchGroup(config: UserConfig, previous?: UserConfig): boolean {
+  if (!previous || !groupSources.has(config.presetGroups) || previous.presetGroups !== config.presetGroups
+    || previous.commands !== config.commands) return false
+  const selected = config.presetGroups.find(group => group.id === config.activePresetGroupId)
+  return Boolean(selected && selected.presets === config.presets && Object.keys(config).length === Object.keys(previous).length
+    && Object.entries(config).every(([key, value]) => key === 'activePresetGroupId' || key === 'presets'
+      || Object.is(value, (previous as unknown as Record<string, unknown>)[key])))
+}
+
+async function sendConfig(json: string, method: 'PATCH' | 'POST', media: string): Promise<Response> {
   let body: string | Blob = json
-  const headers: Record<string, string> = { 'Content-Type': commandsOnly ? commandsPatch : 'application/json' }
+  const headers: Record<string, string> = { 'Content-Type': media }
   const plain = new Blob([json])
   if (acceptsGzip && plain.size >= 4096 && typeof CompressionStream === 'function') {
     try {
@@ -205,19 +306,66 @@ export async function saveUserConfig(config: UserConfig, previous?: UserConfig):
   // on a slow uplink; keep the short deadline for small edits.
   const bytes = typeof body === 'string' ? plain.size : body.size
   const uploadMs = bytes >= 4096 ? Math.ceil(bytes / 8192 * 1000) : 0
-  const res = await fetch('/api/user-config', {
-    method: commandsOnly ? 'PATCH' : 'POST', headers, body, signal: requestSignal(3000 + uploadMs),
+  return fetch('/api/user-config', {
+    method, headers, body, signal: requestSignal(3000 + uploadMs),
   })
+}
+
+export async function saveUserConfig(config: ConfigEdit, previous?: UserConfig): Promise<UserConfig | void> {
+  const full = 'presetGroups' in config
+  if (!full && !acceptsCommandsPatch) {
+    // On retry after a service downgrade, merge the edit into a fresh read
+    // from that service. An in-flight body may predate its templates.
+    const latest = await loadUserConfig(undefined, true)
+    const merged = { ...latest, commands: config.commands }
+    await saveUserConfig(merged)
+    return merged
+  }
+  const commandsOnly = !full || (acceptsCommandsPatch && previous && previous.commands !== config.commands
+    && samePresetSettings(previous, config))
+  const groupOnly = full && canPatchGroup(config, previous)
+  const legacy = full ? legacyBodies.get(config.presetGroups) : undefined
+  let json: string
+  if (commandsOnly) json = JSON.stringify({ commands: config.commands })
+  else if (groupOnly) {
+    const revision = groupSources.get(config.presetGroups)?.revision
+    json = JSON.stringify({ activePresetGroupId: config.activePresetGroupId, ...(revision ? {
+      groupRevision: revision, groupIndex: config.presetGroups.findIndex(group => group.id === config.activePresetGroupId),
+    } : {}) })
+  } else if (legacy && samePresetSettings(legacy.config, config)) {
+    json = legacy.before + JSON.stringify(config.commands) + legacy.after
+  } else json = JSON.stringify(serializeUserConfig(config))
+  const res = groupOnly && !acceptsGroupPatch ? null : await sendConfig(json, commandsOnly || groupOnly ? 'PATCH' : 'POST',
+    commandsOnly ? commandsPatch : groupOnly ? groupPatch : 'application/json')
+  if (full && groupOnly && (!res || res.status === 405 || res.status === 415)) {
+    let source = ''
+    const fresh = await loadUserConfig(undefined, true, text => { source = text })
+    if (groupSources.get(config.presetGroups)?.revision && JSON.stringify(fresh.presetGroups) !== JSON.stringify(config.presetGroups)) {
+      throw new GroupSelectionConflict()
+    }
+    const merged = legacyGroupSelection(source, config.activePresetGroupId, 'terminal')
+    const saved = await sendConfig(merged, 'POST', 'application/json')
+    if (!saved.ok) throw new Error(`Config save failed: HTTP ${saved.status}`)
+    const snapshot = normalizeUserConfig(JSON.parse(merged))
+    legacyBodies.set(snapshot.presetGroups, { config: snapshot, ...rawFieldParts(merged, 'commands') })
+    groupSources.set(snapshot.presetGroups, groupSources.get(config.presetGroups) ?? { revision: null })
+    return snapshot
+  }
+  if (!res) throw new Error('Config save unavailable')
+  if (groupOnly && res.status === 409) throw new GroupSelectionConflict()
   if (!res.ok) {
     if (commandsOnly && (res.status === 405 || res.status === 415)) {
       // An older service can replace the one that advertised PATCH. It
       // explicitly rejected this method/encoding, so no edit has been applied.
       acceptsCommandsPatch = false
       acceptsGzip = false
-      return saveUserConfig(config)
+      if (full) return saveUserConfig({ commands: config.commands })
     }
     if (res.status === 400 || res.status === 415) acceptsGzip = false
     throw new Error(`Config save failed: HTTP ${res.status}`)
+  }
+  if (full && !groupOnly && !commandsOnly) {
+    recordGroupSource(config, config.presetGroups, res.headers.get('vibeterm-group-revision'))
   }
 }
 

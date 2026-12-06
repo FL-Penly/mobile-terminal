@@ -2,7 +2,7 @@
 //! server keeps no terminal history between connections. A rolling checksum
 //! locates blocks shifted by scrolling; a strong digest verifies each match.
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 const BLOCK: usize = 2048;
 const MAX_BLOCKS: usize = 128;
@@ -10,28 +10,41 @@ const LITERAL: u8 = 255;
 const REMEMBER: u8 = 254;
 
 pub(crate) struct AttachCache {
-    known: HashMap<String, u8>,
-    weak: HashSet<u32>,
+    known: HashMap<u32, Vec<([u8; 16], u8)>>,
+    // Reject most rolling windows before probing the randomized hash table.
+    weak_filter: [u64; 16],
     remaining: usize,
     frames: usize,
 }
 
 impl AttachCache {
     pub fn new(keys: Vec<String>) -> Self {
-        let mut known = HashMap::new();
-        let mut weak = HashSet::new();
+        let mut known = HashMap::<_, Vec<_>>::new();
+        let mut weak_filter = [0; 16];
         for (index, key) in keys.into_iter().take(MAX_BLOCKS).enumerate() {
-            if key.len() != 40 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if key.len() != 40
+                || !key
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
                 continue;
             }
-            if let Ok(checksum) = u32::from_str_radix(&key[..8], 16) {
-                weak.insert(checksum);
-                known.insert(key, index as u8);
-            }
+            let (Ok(checksum), Ok(strong)) = (
+                u32::from_str_radix(&key[..8], 16),
+                u128::from_str_radix(&key[8..], 16),
+            ) else {
+                continue;
+            };
+            let bit = filter_bit(checksum);
+            weak_filter[bit / 64] |= 1 << (bit % 64);
+            known
+                .entry(checksum)
+                .or_default()
+                .push((strong.to_be_bytes(), index as u8));
         }
         Self {
             known,
-            weak,
+            weak_filter,
             frames: 32,
             remaining: BLOCK * MAX_BLOCKS,
         }
@@ -48,19 +61,32 @@ impl AttachCache {
             return None;
         }
 
-        let mut packet = Vec::with_capacity(data.len());
+        let mut packet = Vec::new();
+        if self.known.is_empty() {
+            literals(&mut packet, data);
+            return Some(packet);
+        }
         let mut pos = 0;
         let mut literal_start = 0;
         let mut sum = checksum(&data[..BLOCK]);
         // A bad hint or repetitive prefix cannot induce unbounded strong hashes.
         let mut attempts = 8 + 2 * data.len() / BLOCK;
-        while !self.weak.is_empty() && attempts > 0 && pos + BLOCK <= data.len() {
+        while attempts > 0 && pos + BLOCK <= data.len() {
             let end = pos + BLOCK;
-            if self.weak.contains(&sum) {
+            let bit = filter_bit(sum);
+            let candidates = if self.weak_filter[bit / 64] & (1 << (bit % 64)) != 0 {
+                self.known.get(&sum)
+            } else {
+                None
+            };
+            if let Some(candidates) = candidates {
                 attempts -= 1;
                 let strong = Sha256::digest(&data[pos..end]);
-                let key = format!("{sum:08x}{strong:x}");
-                if let Some(index) = self.known.get(&key[..40]) {
+                if let Some((_, index)) = candidates
+                    .iter()
+                    .rev()
+                    .find(|(key, _)| key[..] == strong[..16])
+                {
                     literals(&mut packet, &data[literal_start..pos]);
                     packet.push(*index);
                     pos = end;
@@ -87,6 +113,10 @@ impl AttachCache {
     }
 }
 
+fn filter_bit(sum: u32) -> usize {
+    ((sum ^ (sum >> 16)) & 1023) as usize
+}
+
 fn checksum(data: &[u8]) -> u32 {
     let mut a = 0_u16;
     let mut b = 0_u16;
@@ -98,6 +128,9 @@ fn checksum(data: &[u8]) -> u32 {
 }
 
 fn literals(packet: &mut Vec<u8>, data: &[u8]) {
+    let blocks = data.len() / BLOCK;
+    let tail_header = usize::from(!data.len().is_multiple_of(BLOCK)) * 3;
+    packet.reserve(data.len() + blocks * 21 + tail_header);
     for chunk in data.chunks(BLOCK) {
         if chunk.len() == BLOCK {
             packet.push(REMEMBER);
@@ -114,6 +147,25 @@ fn literals(packet: &mut Vec<u8>, data: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weak_collisions_require_the_digest_and_preserve_original_indices() {
+        let first = vec![100_u8; BLOCK];
+        let mut second = first.clone();
+        second[..3].copy_from_slice(&[101, 98, 101]);
+        assert_eq!(checksum(&first), checksum(&second));
+        let key = |data: &[u8]| {
+            let cold = AttachCache::new(vec![]).pack(data).unwrap();
+            cold[1..21]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        let hints = vec![key(&first), "bad".into(), key(&second), key(&first)];
+        let mut cache = AttachCache::new(hints);
+        assert_eq!(cache.pack(&first), Some(vec![3]));
+        assert_eq!(cache.pack(&second), Some(vec![2]));
+    }
 
     #[test]
     fn shifted_references_preserve_the_gaps_and_ignore_bad_hints() {

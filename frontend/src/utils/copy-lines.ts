@@ -32,11 +32,14 @@ const wrappedRowText = (line: BufferLineLike): string => {
 export const readLogicalLines = (buffer: BufferLike, from = 0, to = buffer.length - 1): string[] => {
   const lines: string[] = []
   let current: string | null = null
-  for (let y = Math.max(0, from); y <= Math.min(to, buffer.length - 1); y++) {
-    const line = buffer.getLine(y)
+  const start = Math.max(0, from)
+  const end = Math.min(to, buffer.length - 1)
+  let next = buffer.getLine(start)
+  for (let y = start; y <= end; y++) {
+    const line = next
+    next = y < end ? buffer.getLine(y + 1) : undefined
     if (!line) continue
-    const next = buffer.getLine(y + 1)
-    const continues = y < to && next?.isWrapped === true
+    const continues = next?.isWrapped === true
     const text = continues ? wrappedRowText(line) : line.translateToString(true)
     if (line.isWrapped && current !== null) current += text
     else {
@@ -46,6 +49,18 @@ export const readLogicalLines = (buffer: BufferLike, from = 0, to = buffer.lengt
   }
   if (current !== null) lines.push(current)
   return lines
+}
+
+// Opening a scrolled copy view needs the logical offset, not a second
+// conversion of thousands of rows to strings.
+export const countLogicalLinesBefore = (buffer: BufferLike, viewportY: number): number => {
+  let count = 0
+  const end = Math.min(viewportY, buffer.length)
+  for (let y = 0; y < end; y++) {
+    const line = buffer.getLine(y)
+    if (line && (count === 0 || !line.isWrapped)) count++
+  }
+  return count
 }
 
 export const trimTrailingBlankLines = (lines: string[]): string[] => {
