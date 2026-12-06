@@ -7,11 +7,14 @@ import os
 import pathlib
 import shlex
 import subprocess
+import sys
 import threading
 import time
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--transcript", action="store_true", help="measure transcript reads in the Claude fixture")
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument("--transcript", action="store_true", help="measure transcript reads in the Claude fixture")
+mode.add_argument("--codex-resume", action="store_true", help="measure transcript reads in a resumed Codex session")
 options = parser.parse_args()
 root = pathlib.Path(os.environ["VPN_RESULTS"])
 home = pathlib.Path.home()
@@ -200,6 +203,10 @@ wire_api = "responses"
 [projects."{fixture}"]
 trust_level = "trusted"
 ''')
+if options.codex_resume:
+    subprocess.run([sys.executable, pathlib.Path(__file__).with_name("codex-resume.py")], check=True)
+    raise SystemExit
+
 key = "local-fixture-only"
 (home / ".claude.json").write_text(
     json.dumps(

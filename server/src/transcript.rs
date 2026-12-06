@@ -10,7 +10,7 @@ use std::{
     borrow::Cow,
     collections::HashMap,
     fs::{self, File},
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
@@ -238,28 +238,55 @@ pub async fn foreground_session_id(record: &Value) -> Option<String> {
             let home = std::env::var_os("CODEX_HOME")
                 .map(PathBuf::from)
                 .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".codex")))?;
-            let file = tokio::fs::File::open(home.join("session_index.jsonl"))
-                .await
-                .ok()?;
-            use tokio::io::AsyncBufReadExt;
-            let mut lines = tokio::io::BufReader::new(file).lines();
-            let mut name = None;
-            while let Some(line) = lines.next_line().await.ok()? {
-                if !line.contains(id) {
-                    continue;
-                }
-                if let Ok(entry) = serde_json::from_str::<Value>(&line) {
-                    if entry["id"] == id {
-                        name = entry["thread_name"].as_str().map(str::to_owned)
-                    }
-                }
-            }
-            let title = record["title"].as_str()?;
-            let name = name?;
+            let title = record["title"].as_str().filter(|title| !title.is_empty())?;
+            let lookup_id = id.to_owned();
+            let name = tokio::task::spawn_blocking(move || {
+                codex_thread_name(&home.join("session_index.jsonl"), &lookup_id)
+            })
+            .await
+            .ok()??;
             (!name.is_empty() && title.contains(&name)).then(|| id.to_owned())
         }
         _ => None,
     }
+}
+
+// Read to EOF because later entries can rename a thread. A read or UTF-8
+// error anywhere invalidates the lookup, including after a matching record.
+fn codex_thread_name(index: &Path, id: &str) -> Option<String> {
+    const CHUNK: usize = 64 * 1024;
+    let mut reader = BufReader::with_capacity(CHUNK, File::open(index).ok()?);
+    let needle = memchr::memmem::Finder::new(id);
+    let mut partial = String::new();
+    let mut name = None;
+    loop {
+        let buffer = reader.fill_buf().ok()?;
+        if buffer.is_empty() {
+            break;
+        }
+        let complete = memchr::memrchr(b'\n', buffer).map_or(0, |n| n + 1);
+        let text = if complete == 0 {
+            // A record crosses the buffer boundary, or ends at EOF without LF.
+            partial.clear();
+            reader.read_line(&mut partial).ok()?;
+            partial.as_str()
+        } else {
+            std::str::from_utf8(&buffer[..complete]).ok()?
+        };
+        if needle.find(text.as_bytes()).is_some() {
+            let latest = text
+                .lines()
+                .rev()
+                .filter(|line| needle.find(line.as_bytes()).is_some())
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|entry| entry["id"] == id);
+            if let Some(entry) = latest {
+                name = entry["thread_name"].as_str().map(str::to_owned);
+            }
+        }
+        reader.consume(complete);
+    }
+    name
 }
 
 /// Reads `agent`, `agent_session` and the working directories from herdr's pane info.
@@ -351,28 +378,18 @@ fn find_claude_session_by_id(projects: &Path, id: &str, cwds: &[String]) -> Opti
 
 fn find_codex_session_by_id(sessions: &Path, id: &str) -> Option<PathBuf> {
     let suffix = format!("{}.jsonl", id);
-    codex_day_dirs(sessions).into_iter().find_map(|dir| {
-        fs::read_dir(&dir).ok()?.flatten().find_map(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            (name.starts_with("rollout-") && name.ends_with(&suffix)).then(|| entry.path())
+    sorted_subdirs_desc(sessions)
+        .into_iter()
+        .flat_map(|year| sorted_subdirs_desc(&year))
+        .flat_map(|month| sorted_subdirs_desc(&month))
+        .take(CODEX_DAY_DIRS)
+        .find_map(|dir| {
+            fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                (name.starts_with("rollout-") && name.ends_with(&suffix)).then(|| entry.path())
+            })
         })
-    })
-}
-
-fn codex_day_dirs(sessions: &Path) -> Vec<PathBuf> {
-    let mut days = Vec::new();
-    for year in sorted_subdirs_desc(sessions) {
-        for month in sorted_subdirs_desc(&year) {
-            for day in sorted_subdirs_desc(&month) {
-                days.push(day);
-                if days.len() >= CODEX_DAY_DIRS {
-                    return days;
-                }
-            }
-        }
-    }
-    days
 }
 
 fn sorted_subdirs_desc(dir: &Path) -> Vec<PathBuf> {
@@ -380,8 +397,11 @@ fn sorted_subdirs_desc(dir: &Path) -> Vec<PathBuf> {
         .into_iter()
         .flatten()
         .flatten()
+        .filter(|entry| match entry.file_type() {
+            Ok(kind) if !kind.is_symlink() => kind.is_dir(),
+            _ => entry.path().is_dir(),
+        })
         .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
         .collect();
     dirs.sort();
     dirs.reverse();
@@ -1173,6 +1193,40 @@ fn flush_text(lines: &mut Vec<&str>, segments: &mut Vec<Segment>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_index_checks_the_latest_name_and_validates_the_entire_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = dir.path().join("index");
+        let rows = concat!(
+            "{\"id\":\"abc\",\"thread_name\":\"old\"}\n",
+            "{\"id\":\"abc\",\"thread_name\":\"新名字\"}\n",
+            "{\"id\":\"other\",\"thread_name\":\"abc\"}\n",
+            "invalid abc\n",
+        );
+        fs::write(&index, rows).unwrap();
+        assert_eq!(codex_thread_name(&index, "abc").as_deref(), Some("新名字"));
+        fs::write(&index, format!("{rows}{{\"id\":\"abc\"}}")).unwrap();
+        assert_eq!(codex_thread_name(&index, "abc"), None);
+        fs::write(&index, [rows.as_bytes(), &[0xff]].concat()).unwrap();
+        assert_eq!(codex_thread_name(&index, "abc"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_rollout_search_follows_symlinked_date_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        let dates = dir.path().join("dates");
+        fs::create_dir(&sessions).unwrap();
+        fs::create_dir_all(dates.join("01/02")).unwrap();
+        std::os::unix::fs::symlink(&dates, sessions.join("2026")).unwrap();
+        fs::write(dates.join("01/02/rollout-abc.jsonl"), "").unwrap();
+        assert_eq!(
+            find_codex_session_by_id(&sessions, "abc"),
+            Some(sessions.join("2026/01/02/rollout-abc.jsonl"))
+        );
+    }
 
     #[test]
     fn claude_dir_name_replaces_every_non_alphanumeric_character() {
