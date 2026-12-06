@@ -23,7 +23,8 @@ const hc = (...args) =>
       cwd: process.env.VPN_FIXTURE || path.join(lab, 'fixture'),
     }),
   )
-const transport = process.env.VPN_TRANSPORT
+const transport = scene === 'resume' ? undefined : process.env.VPN_TRANSPORT
+const proxyHost = scene === 'resume' ? '192.0.2.1' : '127.0.0.1'
 const remote = output + '.remote'
 const result = {
   port,
@@ -54,7 +55,7 @@ async function shape() {
   if (proxies['vpn' + port]) await api(proxy, 'DELETE')
   await api('/proxies', 'POST', {
     name: 'vpn' + port,
-    listen: '127.0.0.1:' + (port + 10),
+    listen: proxyHost + ':' + (port + 10),
     upstream:
       '127.0.0.1:' +
       (process.env.VPN_TRACE ? 7706 : transport === 'https' ? port + 20 : port),
@@ -78,6 +79,11 @@ async function shape() {
   }
 }
 ;(async () => {
+  if (scene === 'resume') {
+    const links = JSON.parse(execFileSync('ip', ['-json', 'link', 'show'], { encoding: 'utf8' }))
+    if (links.length !== 1 || links[0].ifname !== 'lo') throw Error('Expected isolated loopback')
+    execFileSync('ip', ['addr', 'replace', proxyHost + '/32', 'dev', 'lo'])
+  }
   await shape()
   const term = hc(
     'run',
@@ -94,6 +100,7 @@ async function shape() {
       headless: true,
       args: [
         '--no-sandbox',
+        ...(scene === 'resume' ? ['--no-proxy-server'] : []),
         ...(transport === 'https' ? ['--ignore-certificate-errors'] : []),
         '--disable-gpu',
         '--disable-webgl',
@@ -144,6 +151,36 @@ async function shape() {
           return original(...args)
         }
       })
+    if (scene === 'resume') {
+      await ctx.addInitScript(() => {
+        const NativeSocket = window.WebSocket
+        window.resumeSockets = []
+        window.WebSocket = class extends NativeSocket {
+          constructor(...args) {
+            super(...args)
+            const record = { start: Date.now(), sentBytes: 0, receivedBytes: 0 }
+            window.resumeSockets.push(record)
+            this.addEventListener('open', () => {
+              record.open = Date.now()
+              record.hit = this.protocol.startsWith('tty.herdr.resume.')
+              record.protocol = record.hit ? 'resume'
+                : ['tty', 'tty.herdr.v1', 'tty.herdr.v2'].includes(this.protocol) ? this.protocol : 'other'
+            })
+            this.addEventListener('message', ({ data }) => {
+              const frame = new Uint8Array(data)
+              record.receivedBytes += frame.byteLength
+              // Raw, deflated and packed frames can all carry the first terminal output.
+              if ([48, 53, 54, 55].includes(frame[0])) record.first ??= Date.now()
+            })
+            const send = this.send.bind(this)
+            this.send = data => {
+              record.sentBytes += typeof data === 'string' ? new TextEncoder().encode(data).length : data.byteLength
+              send(data)
+            }
+          }
+        }
+      })
+    }
     const page = await ctx.newPage()
     const cdp = await ctx.newCDPSession(page)
     await cdp.send('Network.enable')
@@ -169,6 +206,7 @@ async function shape() {
       })
       ws.on('framesent', (e) => {
         if (
+          scene !== 'resume' &&
           result.init === undefined &&
           e.payload.toString().includes('columns')
         )
@@ -204,7 +242,7 @@ async function shape() {
       return paint
     }
     const url =
-      (transport ? transport + '://vpn.test:' : 'http://127.0.0.1:') +
+      (transport ? transport + '://vpn.test:' : 'http://' + proxyHost + ':') +
       (port + 10) +
       '/?mux=herdr&pane=' +
       term.address
@@ -230,6 +268,37 @@ async function shape() {
       })
       save()
     }
+    const visibility = async (visible) =>
+      page.evaluate((v) => {
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true,
+          get: () => (v ? 'visible' : 'hidden'),
+        })
+        document.dispatchEvent(new Event('visibilitychange'))
+      }, visible)
+    if (scene === 'resume') {
+      if (await page.evaluate(() => isSecureContext)) throw Error('Expected non-secure HTTP')
+      for (const key of 'bcdef') {
+        const prior = await page.evaluate(() => window.resumeSockets.length)
+        await visibility(false)
+        await delay(250)
+        const start = Date.now()
+        await visibility(true)
+        await page.waitForFunction(() => document.querySelector('[title="Connected"]'), null,
+          { polling: 10, timeout: 20000 })
+        const paint = await probe(key, 'resume')
+        const socket = await page.evaluate(() => window.resumeSockets.at(-1))
+        const count = await page.evaluate(() => window.resumeSockets.length)
+        if (count !== prior + 1 || !socket.open || !socket.first || result.probes.at(-1).remoteMs === null)
+          throw Error('Expected one new socket, terminal output and a journaled key')
+        result.openings.push({
+          op: 'resume', key, start, protocol: socket.protocol, hit: socket.hit,
+          openToFirstOutput: socket.first - socket.open, firstOutput: socket.first - start,
+          usable: paint - start, sentBytes: socket.sentBytes, receivedBytes: socket.receivedBytes,
+        })
+        save()
+      }
+    }
     if (scene === 'access') {
       const before = Date.now()
       await delay(7000)
@@ -248,14 +317,6 @@ async function shape() {
     }
     if (scene === 'matrix') {
       await probe('c', 'idle')
-      const visibility = async (visible) =>
-        page.evaluate((v) => {
-          Object.defineProperty(document, 'visibilityState', {
-            configurable: true,
-            get: () => (v ? 'visible' : 'hidden'),
-          })
-          document.dispatchEvent(new Event('visibilitychange'))
-        }, visible)
       for (const [op, key] of [
         ['static', 'd'],
         ['busy', 'g'],

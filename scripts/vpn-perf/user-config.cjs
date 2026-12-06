@@ -120,6 +120,22 @@ async function main() {
           assert.deepEqual(JSON.parse(fs.readFileSync(file)), {
             ...fixture, commands: [command, { label: 'LAB ADDED', cmd: 'LAB ADDED', autoEnter: true }],
           })
+          if (process.argv[3] === 'after-save') {
+            const nextRead = page.waitForResponse(res => isConfig(res.url()) && res.request().method() === 'GET')
+            const switched = Date.now()
+            await page.evaluate(() => { window.location.hash = '' })
+            const next = await nextRead
+            row.postSaveStatus = next.status()
+            const length = next.headers()['content-length']
+            row.postSaveBodyBytes = next.status() === 304 ? 0 : length === undefined ? null : Number(length)
+            if (reply.headers()['vibeterm-config-etag']) assert.equal(next.status(), 304)
+            await page.getByRole('button', { name: 'Commands', exact: true }).click()
+            await page.getByText('LAB ADDED', { exact: true }).waitFor()
+            row.postSaveCommandsMs = Date.now() - switched
+            await page.getByRole('button', { name: 'Text input', exact: true }).click()
+            await page.getByText(fixture.presetGroups[0].label, { exact: true }).waitFor()
+            row.postSaveTemplatesMs = Date.now() - switched
+          }
         }
         rows.push(row)
         fs.writeFileSync(path.join(results, 'config.json'), JSON.stringify(rows, null, 2))

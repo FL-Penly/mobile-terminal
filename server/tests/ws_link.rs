@@ -244,6 +244,41 @@ async fn measured_herdr_upgrade_starts_without_a_second_init_message() {
 
 #[tokio::test]
 #[serial]
+async fn resume_negotiates_only_for_a_known_decoded_prefix() {
+    let server = Server::start(&[]).await;
+    let mut initial = server.connect(Some(&["attach-cache", "attach-resume"])).await;
+    let hello = control(receive(&mut initial).await);
+    let token = hello["resume"].as_str().unwrap();
+    assert_eq!(token.len(), 32);
+    assert_eq!(receive(&mut initial).await.into_data(), &b"0FULL-1"[..]);
+    let mut input = vec![b'0'];
+    input.extend(vec![b'x'; 4096]);
+    initial.send(Message::Binary(input.into())).await.unwrap();
+    assert_eq!(receive(&mut initial).await.into_data()[0], b'7');
+    initial.close(None).await.unwrap();
+
+    for (size, count, hit) in [("80x24", 1, true), ("80x24", 128, false), ("81x24", 1, false)] {
+        let offer = format!("tty.herdr.resume.{token}.{count}");
+        let mut request = format!("{}&size={size}", server.url).into_client_request().unwrap();
+        request.headers_mut().insert("sec-websocket-protocol", format!("{offer}, tty").parse().unwrap());
+        let (mut ws, response) = connect_async(request).await.unwrap();
+        if hit {
+            assert_eq!(response.headers()["sec-websocket-protocol"], offer);
+            let hello = control(receive(&mut ws).await);
+            assert_ne!(hello["resume"].as_str().unwrap(), token);
+            assert_eq!(receive(&mut ws).await.into_data()[0], b'5');
+        } else {
+            assert_eq!(response.headers()["sec-websocket-protocol"], "tty");
+            ws.send(Message::Text(r#"{"columns":80,"rows":24,"features":["rtt"]}"#.into())).await.unwrap();
+            assert_eq!(control(receive(&mut ws).await)["features"], json!(["rtt"]));
+            assert_eq!(receive(&mut ws).await.into_data(), &b"0FULL-1"[..]);
+        }
+        ws.close(None).await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[serial]
 async fn measured_pty_upgrade_negotiates_only_pty_features() {
     let server = Server::start(&[]).await;
     let url = server.url.split('?').next().unwrap();

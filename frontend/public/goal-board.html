@@ -427,6 +427,7 @@ let acceptsGoalEdits = false;
 let workspaceBase = null;
 let workspaceConflict = null;
 let workspaceGeneration = 0;
+let loadSequence = 0;
 let savedSelection = { copyId: null, targetKey: null, target: null, textarea: null, start: 0, end: 0 };
 let undoReplacement = null;
 let expandedEditorState = null;
@@ -498,15 +499,14 @@ function localDateTime() {
   }).format(new Date());
 }
 
+const updatedDateFormat = new Intl.DateTimeFormat('zh-CN', {
+  month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+});
+
 function formatUpdated(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
-  return new Intl.DateTimeFormat('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date);
+  return updatedDateFormat.format(date);
 }
 
 function escapeHtml(value) {
@@ -569,12 +569,19 @@ function unpackGoalDictionary(data) {
   return value;
 }
 
-async function fetchWorkspaceSnapshot() {
+async function fetchWorkspaceSnapshot(revision) {
   const controller = new AbortController();
   const abort = () => controller.abort(new DOMException('工作台读取超时', 'TimeoutError'));
   let timer = setTimeout(abort, WORKSPACE_TIMEOUT_MS);
   try {
-    const response = await fetch(WORKSPACE_API, { cache: 'no-store', headers: { Accept: GOAL_DICTIONARY + ', application/json' }, signal: controller.signal });
+    const headers = { Accept: GOAL_DICTIONARY + ', application/json' };
+    if (revision) headers['If-None-Match'] = revision;
+    const response = await fetch(WORKSPACE_API, { cache: 'no-store', headers, signal: controller.signal });
+    if (response.status === 304 && revision && response.headers.get('ETag') === revision) {
+      gzipUploads = acceptsBoardGzip(response);
+      acceptsGoalEdits = response.headers.get('Accept-Patch') === GOAL_EDITS;
+      return null;
+    }
     if (!response.ok) {
       const payload = await response.json().catch(() => ({}));
       throw new Error(payload.message || '加载失败（' + response.status + '）');
@@ -841,11 +848,25 @@ async function loadWorkspace() {
   clearTimeout(saveTimer);
   closeExpandedEditor();
   setStatus('加载中...');
+  const request = ++loadSequence;
+  const base = workspaceBase;
+  const draft = templateDraft && JSON.stringify(templateDraft);
+  function current() {
+    if (request !== loadSequence) return false;
+    if (workspaceBase === base && (!base || equalGoalValue(base, workspace)) &&
+        draft === (templateDraft && JSON.stringify(templateDraft)) && !operationCopyId && !deletingCopies) return true;
+    if (statusEl.textContent === '加载中...') setStatus('已取消刷新，本页内容已保留');
+    return false;
+  }
   try {
-    const loaded = await fetchWorkspaceSnapshot();
-    workspace = loaded.workspace;
-    workspaceBase = clone(workspace);
-    workspaceETag = loaded.etag;
+    const loaded = await fetchWorkspaceSnapshot(base && workspaceETag);
+    // A slow read may finish after the user edits the visible workspace.
+    if (!current()) return;
+    if (loaded) {
+      workspace = loaded.workspace;
+      workspaceBase = clone(workspace);
+      workspaceETag = loaded.etag;
+    }
     workspaceConflict = null;
     workspaceGeneration++;
     saveTimer = null;
@@ -866,6 +887,7 @@ async function loadWorkspace() {
     render();
     setStatus('已加载', 'ok');
   } catch (error) {
+    if (!current()) return;
     console.error('[PromptBoard] Failed to load workspace:', error);
     setStatus('加载失败', 'err');
     const message = error?.name === 'TimeoutError'
@@ -1302,7 +1324,7 @@ function deleteCopy(copy) {
 
 function touchCopy(copy) {
   copy.updatedAt = nowIso();
-  renderFiles(copy);
+  updateGoalFileState(copy);
   scheduleSave();
 }
 
@@ -1635,7 +1657,8 @@ function setOperation(copy, busy) {
     button.textContent = busy ? '落盘中…' : (id === 'mobile-dump' ? '落盘并复制路径' : '落盘完整 Goal 并复制路径');
   });
   updateDumpButton(copy);
-  renderFiles(copy);
+  const regenerate = byId('regenerate-goal');
+  if (regenerate) regenerate.disabled = busy;
 }
 
 async function saveFileMetadata() {
@@ -1751,7 +1774,7 @@ function undoDumpReplacement(copy) {
   lastDumpError = false;
   lastDumpMessage = '引用替换已撤销；已经生成的附件继续保留。';
   renderDumpFeedback(copy);
-  renderFiles(copy);
+  updateGoalFileState(copy);
   updateMobileFields();
   updateDumpButton(copy);
   persistNow().catch(() => {
@@ -1785,10 +1808,17 @@ byId('editor-modal').addEventListener('pointerdown', (event) => {
   if (event.target === byId('editor-modal')) closeExpandedEditor();
 });
 
-byId('reload').addEventListener('click', () => {
+byId('reload').addEventListener('click', async () => {
   if (templateDraft && !confirm('当前母版编辑尚未保存，确定重新加载吗？')) return;
   if (!workspaceLoaded) { loadWorkspace(); return; }
-  persistNow().then(loadWorkspace).catch(() => toast('保存失败，请重试后再刷新'));
+  const draft = templateDraft && JSON.stringify(templateDraft);
+  try {
+    await saveChain.catch(() => undefined);
+    if (workspaceConflict || !equalGoalValue(workspace, workspaceBase)) await persistNow();
+    if (draft === (templateDraft && JSON.stringify(templateDraft)) && equalGoalValue(workspace, workspaceBase)) {
+      await loadWorkspace();
+    }
+  } catch { toast('保存失败，请重试后再刷新'); }
 });
 
 function isMobile() {
@@ -1912,6 +1942,15 @@ function previewGoal(copy) {
   showCopySheet('完整 Goal 预览', completeGoalText(copy.variables, copy.body), '包含当前参数和执行正文，可直接复制。');
 }
 
+function updateGoalFileState(copy) {
+  const label = byId('goal-file-state');
+  if (!label || workspace.activeItem?.id !== copy.id) return;
+  const revision = label.dataset.revision;
+  const state = revision == null ? '尚未生成完整 Goal 文件' :
+    revision === String(copy.contentRevision ?? 0) ? '最新文件与当前内容一致' : '内容已修改，请重新落盘';
+  if (label.textContent !== state) label.textContent = state;
+}
+
 function renderFiles(copy) {
   const container = byId('file-list');
   if (!container || currentCopy()?.id !== copy.id) return;
@@ -1919,18 +1958,21 @@ function renderFiles(copy) {
   const goals = files.filter(file => file.kind === 'goal').reverse();
   const attachments = files.filter(file => file.kind === 'attachment').reverse();
   const latest = goals[0];
-  const state = !latest ? '尚未生成完整 Goal 文件' : latest.revision === (copy.contentRevision ?? 0) ? '最新文件与当前内容一致' : '内容已修改，请重新落盘';
+  const goalVersions = new Map();
+  goals.forEach((file, index) => goalVersions.set(file.id, goals.length - index));
   const rows = (items) => items.map(file => '<div class="mt-3 rounded-xl border border-solid border-[var(--border)] bg-[var(--panel)] p-3">' +
     '<div class="flex items-center gap-2"><strong class="min-w-0 flex-1 break-words text-sm">' + escapeHtml(file.label) + '</strong>' +
     '<button data-copy-file="' + escapeHtml(file.id) + '" class="shrink-0 !text-xs">复制路径</button></div>' +
     '<div class="mt-1 text-xs text-[var(--muted)]">' + escapeHtml(formatUpdated(file.createdAt)) +
-    (file.kind === 'goal' ? ' · 版本 ' + (files.filter(item => item.kind === 'goal').findIndex(item => item.id === file.id) + 1) : '') + '</div>' +
+    (file.kind === 'goal' ? ' · 版本 ' + goalVersions.get(file.id) : '') + '</div>' +
     '<p class="mb-0 mt-2 break-all font-mono text-xs text-[var(--muted)]">' + escapeHtml(file.path) + '</p></div>').join('');
-  container.innerHTML = '<span class="section-label">文件工作区</span><p class="text-sm text-[var(--accent)]">' + state + '</p>' +
+  container.innerHTML = '<span class="section-label">文件工作区</span><p id="goal-file-state" class="text-sm text-[var(--accent)]"></p>' +
     '<button id="regenerate-goal" class="w-full" ' + (operationCopyId ? 'disabled' : '') + '>生成完整 Goal 新版本</button>' +
     rows(goals) + '<div class="mt-6 flex items-center gap-2"><span class="flex-1 text-sm">引用附件 · ' + attachments.length + '</span><button id="add-attachment" class="!text-xs">新增附件</button></div>' +
     (rows(attachments) || '<p class="text-xs leading-6 text-[var(--muted)]">在长文编辑器中提取选区，或粘贴参考内容生成附件。生成的文件路径可直接复制。</p>') +
     '<p class="mt-4 text-xs text-[var(--muted)]">这里记录本次使用移动视图后生成的文件。已有正文中的路径保持原样。</p>';
+  if (latest) byId('goal-file-state').dataset.revision = String(latest.revision);
+  updateGoalFileState(copy);
   container.querySelectorAll('[data-copy-file]').forEach(button => button.addEventListener('click', () => {
     const file = files.find(item => item.id === button.dataset.copyFile);
     if (file) writeClipboard(file.path).then(() => toast('路径已复制')).catch(() => showCopySheet('复制文件路径', file.path, '可全选后手动复制。'));
@@ -1969,7 +2011,6 @@ function openAttachmentSheet(copy) {
       if (button) button.disabled = false;
     } finally {
       setOperation(copy, false);
-      renderFiles(copy);
     }
   });
 }

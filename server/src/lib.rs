@@ -90,6 +90,7 @@ pub struct AppState {
     core: herdr::Core,
     herdr_controllers: Arc<Mutex<HashMap<String, Vec<mpsc::Sender<HerdrInput>>>>>,
     herdr_snapshot: Arc<Mutex<Arc<HerdrSnapshot>>>,
+    herdr_resumes: Arc<attach_cache::ResumeStore>,
     herdr_event_tx: broadcast::Sender<Arc<HerdrSnapshot>>,
 }
 
@@ -106,6 +107,7 @@ impl AppState {
             tmux_polls: Arc::default(),
             tmux_scan_trigger: Arc::new(tokio::sync::Notify::new()),
             core: herdr::Core::default(),
+            herdr_resumes: Arc::default(),
             herdr_controllers: Arc::new(Mutex::new(HashMap::new())),
             herdr_snapshot: Arc::new(Mutex::new(Arc::new(HerdrSnapshot::new(serde_json::json!({
                 "mux": "herdr",
@@ -550,6 +552,7 @@ struct WebSocketQuery {
 async fn ws_handler(
     axum::extract::State(state): axum::extract::State<AppState>,
     Query(query): Query<WebSocketQuery>,
+    headers: axum::http::HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
     match query.mux.as_deref() {
@@ -565,7 +568,11 @@ async fn ws_handler(
                 }
             };
             let herdr_state = state.clone();
-            let (ws, initial) = negotiate_upgrade(ws, query.size.as_deref(), LinkMode::Herdr);
+            let resume = headers.get(header::SEC_WEBSOCKET_PROTOCOL)
+                .and_then(|h| h.to_str().ok())
+                .and_then(|h| h.split(',').map(str::trim).find(|p| p.starts_with("tty.herdr.resume.")));
+            let (ws, initial) = negotiate_upgrade(ws, query.size.as_deref(), LinkMode::Herdr,
+                resume.map(|protocol| (protocol, &*state.herdr_resumes, pane_id.as_str())));
             ws.on_upgrade(move |socket| handle_herdr_terminal(socket, herdr_state, pane_id, initial))
         }
         Some(other) => json_error(
@@ -574,7 +581,7 @@ async fn ws_handler(
             StatusCode::BAD_REQUEST,
         ),
         None => {
-            let (ws, initial) = negotiate_upgrade(ws, query.size.as_deref(), LinkMode::Pty);
+            let (ws, initial) = negotiate_upgrade(ws, query.size.as_deref(), LinkMode::Pty, None);
             ws.on_upgrade(move |socket| handle_terminal(socket, state, initial))
         }
     }
@@ -586,6 +593,7 @@ fn negotiate_upgrade(
     ws: WebSocketUpgrade,
     size: Option<&str>,
     mode: LinkMode,
+    resume: Option<(&str, &attach_cache::ResumeStore, &str)>,
 ) -> (WebSocketUpgrade, Option<TerminalInit>) {
     let dimensions = size.and_then(|size| {
         let (cols, rows) = size.split_once('x')?;
@@ -601,12 +609,25 @@ fn negotiate_upgrade(
         LinkMode::Pty => ("tty.pty.v1", &["deflate", "rtt"]),
         LinkMode::Herdr => ("tty.herdr.v1", &["deflate", "rtt", "heartbeat", "attach-cache"]),
     };
-    let ws = ws.protocols([protocol, "tty"]);
-    let init = ws.selected_protocol().is_some_and(|p| p == protocol).then(|| TerminalInit {
+    let mut blocks = Vec::new();
+    let (ws, record) = if let Some((offered, store, pane)) = resume {
+        let Some(previous) = store.lookup(offered, pane, (cols, rows)) else {
+            return (ws.protocols(["tty"]), None);
+        };
+        blocks = previous;
+        (ws.protocols([offered.to_owned(), "tty".to_owned()]), true)
+    } else if mode == LinkMode::Herdr {
+        let ws = ws.protocols(["tty.herdr.v2", protocol, "tty"]);
+        let record = ws.selected_protocol().is_some_and(|p| p == "tty.herdr.v2");
+        (ws, record)
+    } else {
+        (ws.protocols([protocol, "tty"]), false)
+    };
+    let init = ws.selected_protocol().is_some_and(|p| p != "tty").then(|| TerminalInit {
         cols,
         rows,
-        features: features.iter().map(|name| (*name).to_owned()).collect(),
-        blocks: Vec::new(),
+        features: features.iter().copied().chain(record.then_some("attach-resume")).map(str::to_owned).collect(),
+        blocks,
     });
     (ws, init)
 }
@@ -634,7 +655,9 @@ async fn handle_herdr_terminal(socket: WebSocket, state: AppState, pane_id: Stri
     let (init_cols, init_rows) = (init.cols, init.rows);
     let features = negotiate(&init.features, LinkMode::Herdr);
     tracing::debug!(?features, "Herdr link negotiated");
-    if let Some(hello) = hello_frame(&features) {
+    let record = (features.attach_cache && init.features.iter().any(|f| f == "attach-resume"))
+        .then(|| state.herdr_resumes.begin(&pane_id, (init_cols, init_rows))).flatten();
+    if let Some(hello) = hello_frame(&features, record.as_ref().map(|r| r.token.as_str())) {
         if ws_sender.send(Message::Binary(hello)).await.is_err() {
             return;
         }
@@ -715,11 +738,18 @@ async fn handle_herdr_terminal(socket: WebSocket, state: AppState, pane_id: Stri
 
     let (input_tx, mut input_rx) = mpsc::channel::<HerdrInput>(256);
     let writer_output_tx = output_tx.clone();
+    let resize_record = record.clone();
     let writer_task = tokio::spawn(async move {
         while let Some(command) = input_rx.recv().await {
             let result = match command {
                 HerdrInput::Data(data) => terminal_writer.send_input(&data).await,
-                HerdrInput::Resize { cols, rows } => terminal_writer.resize(cols, rows).await,
+                HerdrInput::Resize { cols, rows } => {
+                    let result = terminal_writer.resize(cols, rows).await;
+                    if let Some(record) = &resize_record {
+                        if result.is_ok() { record.resized(cols, rows) }
+                    }
+                    result
+                }
                 HerdrInput::Release => {
                     let result = terminal_writer.release().await;
                     if result.is_ok() {
@@ -749,6 +779,7 @@ async fn handle_herdr_terminal(socket: WebSocket, state: AppState, pane_id: Stri
     // measure the latency the user actually feels on this link.
     let (control_tx, mut control_rx) = mpsc::channel::<bytes::Bytes>(16);
     let mut attach_cache = features.attach_cache.then(|| attach_cache::AttachCache::new(init.blocks));
+    if let Some(cache) = &mut attach_cache { cache.record_for_resume(record) }
     let mut sender_task = tokio::spawn(async move {
         let mut encoder = OutputEncoder::new(features.deflate);
         let mut heartbeat = delayed_interval(HEARTBEAT_INTERVAL);
@@ -937,7 +968,7 @@ async fn handle_terminal(socket: WebSocket, state: AppState, initial: Option<Ter
     let (init_cols, init_rows) = (init.cols, init.rows);
     let features = negotiate(&init.features, LinkMode::Pty);
     tracing::debug!(?features, "PTY link negotiated");
-    if let Some(hello) = hello_frame(&features) {
+    if let Some(hello) = hello_frame(&features, None) {
         if ws_sender.send(Message::Binary(hello)).await.is_err() {
             return;
         }
@@ -4395,14 +4426,18 @@ fn parse_config_object(content: &str) -> Result<ConfigObject<'_>, ApiError> {
     })
 }
 
-fn read_user_config(path: PathBuf, grouped: bool, headers: &axum::http::HeaderMap) -> Response {
+fn config_etag(view: &str, content: &[u8]) -> String {
     use sha2::{Digest, Sha256};
+    format!("W/\"{view}-{:x}\"", Sha256::digest(content))
+}
+
+fn read_user_config(path: PathBuf, grouped: bool, headers: &axum::http::HeaderMap) -> Response {
     let content = match config_contents(&path) {
         Ok(content) => content,
         Err((status, code, msg)) => return json_error(&code, &msg, status),
     };
     let view = if grouped { "grouped" } else { "full" };
-    let etag = format!("W/\"{view}-{:x}\"", Sha256::digest(content.as_bytes()));
+    let etag = config_etag(view, content.as_bytes());
     let response_headers = [
         (header::CACHE_CONTROL, "no-store"),
         (header::ETAG, etag.as_str()),
@@ -4508,7 +4543,7 @@ async fn api_patch_user_config(
         .unwrap_or("");
     let media = content_type.trim();
     let patch = if media.eq_ignore_ascii_case(COMMANDS_PATCH) {
-        ConfigPatch::Commands
+        ConfigPatch::Commands(headers.get("vibeterm-config-base").cloned())
     } else if media.eq_ignore_ascii_case(GROUP_PATCH) {
         ConfigPatch::Group
     } else {
@@ -4522,7 +4557,7 @@ async fn api_patch_user_config(
 }
 
 enum ConfigPatch {
-    Commands,
+    Commands(Option<axum::http::HeaderValue>),
     Group,
 }
 
@@ -4637,8 +4672,12 @@ async fn write_user_config(
             // Copy unrelated JSON values verbatim, including opaque extensions
             // with numbers that cannot be represented exactly as f64.
             let mut config = parse_config_object(&content)?;
+            // The cached templates can advance only when this exact input was
+            // the base of the successful command edit, including external fields.
+            let same_base = matches!(&patch, ConfigPatch::Commands(Some(tag))
+                if tag.as_bytes() == config_etag("grouped", content.as_bytes()).as_bytes());
             let (key, value) = match patch {
-                ConfigPatch::Commands => {
+                ConfigPatch::Commands(_) => {
                     let edit: CommandsPatch = serde_json::from_slice(&body).map_err(|error| {
                         (
                             StatusCode::BAD_REQUEST,
@@ -4687,7 +4726,8 @@ async fn write_user_config(
                     error.to_string(),
                 )
             })?;
-            return atomic_write(&path, &data).map(|_| None);
+            atomic_write(&path, &data)?;
+            return Ok(same_base.then(|| ("vibeterm-config-etag", config_etag("grouped", &data))));
         }
         let object: ConfigObject = serde_json::from_slice(&body).map_err(|_| {
             (
@@ -4696,16 +4736,17 @@ async fn write_user_config(
                 "User configuration must be a JSON object".into(),
             )
         })?;
-        atomic_write(&path, &body).map(|_| Some(group_revision(&object)))
+        atomic_write(&path, &body)
+            .map(|_| Some(("vibeterm-group-revision", group_revision(&object))))
     })
     .await
     {
         Ok(Ok(revision)) => {
             let mut response = Json(serde_json::json!({ "success": true })).into_response();
-            if let Some(value) = revision.and_then(|v| v.parse().ok()) {
-                response
-                    .headers_mut()
-                    .insert("vibeterm-group-revision", value);
+            if let Some((name, revision)) = revision {
+                if let Ok(value) = revision.parse() {
+                    response.headers_mut().insert(name, value);
+                }
             }
             response
         }
@@ -5706,6 +5747,9 @@ async fn api_get_goal_workspace(headers: axum::http::HeaderMap) -> Response {
         };
         let body = goal_workspace_json(&workspace)?;
         let etag = goal_workspace_etag(&body);
+        if matches_etag(&headers, &etag) {
+            return Ok((etag, StatusCode::NOT_MODIFIED.into_response()));
+        }
         let packed = dictionary
             .then(|| goal_dictionary::encode(&workspace, body.len()))
             .flatten();
@@ -5713,15 +5757,14 @@ async fn api_get_goal_workspace(headers: axum::http::HeaderMap) -> Response {
             Some(bytes) => (bytes, goal_dictionary::MEDIA),
             None => (body, "application/json"),
         };
-        Ok::<_, ApiError>((body, etag, media))
+        Ok::<_, ApiError>((etag, ([(header::CONTENT_TYPE, media)], body).into_response()))
     })
     .await
     {
-        Ok(Ok((body, etag, media))) => (
+        Ok(Ok((etag, response))) => (
             [
                 (header::ETAG, etag),
                 (header::CACHE_CONTROL, "no-store".into()),
-                (header::CONTENT_TYPE, media.into()),
                 (header::VARY, "Accept, Accept-Encoding".into()),
                 (header::ACCEPT_ENCODING, "gzip, identity".into()),
                 (
@@ -5729,7 +5772,7 @@ async fn api_get_goal_workspace(headers: axum::http::HeaderMap) -> Response {
                     GOAL_EDITS.into(),
                 ),
             ],
-            body,
+            response,
         )
             .into_response(),
         Ok(Err((status, code, message))) => json_error(&code, &message, status),

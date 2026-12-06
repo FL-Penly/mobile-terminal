@@ -202,6 +202,69 @@ it('a replacement pane validates and reuses the still downloading template body'
   expect(fetcher).toHaveBeenCalledTimes(2)
 })
 
+it.each([false, true])('reuses the confirmed command edit across panes while its original download is pending (broken body: %s)', async broken => {
+  const { response, chunks, prefix, data } = configStream()
+  const fetcher = vi.fn().mockResolvedValueOnce(response)
+    .mockResolvedValueOnce(new Response(null, { headers: { 'vibeterm-config-etag': '"patched"' } }))
+    .mockResolvedValueOnce(new Response(null, {
+      status: 304, headers: { 'accept-patch': 'application/vnd.vibeterm.commands+json' },
+    }))
+    .mockResolvedValueOnce(json({ ...config, commands: addedCommands }))
+  vi.stubGlobal('fetch', fetcher)
+  const first = renderHook(useUserConfig)
+  await act(async () => { chunks.enqueue(prefix) })
+  await act(async () => { first.result.current.updateCommands(addedCommands) })
+  expect(fetcher.mock.calls[1][1].headers['vibeterm-config-base']).toBe('"stream"')
+  first.unmount()
+  const second = renderHook(useUserConfig)
+  await act(async () => {})
+  expect(fetcher.mock.calls[2][1].headers['If-None-Match']).toBe('"patched"')
+  expect(second.result.current.config.commands).toEqual(addedCommands)
+  expect(second.result.current.ready).toBe(false)
+  if (broken) {
+    await act(async () => { chunks.error(new Error('body interrupted')) })
+    await act(async () => { second.result.current.retry() })
+    expect(fetcher.mock.calls[3][1].headers).toBeUndefined()
+  } else {
+    await act(async () => { chunks.enqueue(data.slice(prefix.length)); chunks.close() })
+  }
+  expect(second.result.current.ready).toBe(true)
+  expect(second.result.current.config).toEqual({ ...config, commands: addedCommands })
+})
+
+it('keeps a newer external snapshot when an earlier PATCH confirmation arrives late', async () => {
+  const headers = { 'content-type': 'application/json', 'accept-patch': 'application/vnd.vibeterm.commands+json' }
+  const external = { ...config, presetGroups: [{ ...config.presetGroups[0], label: 'external' }] }
+  let finish!: (response: Response) => void
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify(config), { headers: { ...headers, etag: '"first"' } }))
+    .mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve }))
+    .mockResolvedValueOnce(new Response(JSON.stringify(external), { headers: { ...headers, etag: '"external"' } }))
+    .mockResolvedValueOnce(new Response(null, { status: 304, headers }))
+  vi.stubGlobal('fetch', fetcher)
+  await loadUserConfig()
+  const saving = saveUserConfig({ commands: addedCommands })
+  await loadUserConfig()
+  finish(new Response(null, { headers: { 'vibeterm-config-etag': '"patch"' } }))
+  await saving
+  expect(await loadUserConfig()).toEqual(external)
+  expect(fetcher.mock.calls[3][1].headers['If-None-Match']).toBe('"external"')
+})
+
+it('revalidates the original revision after a successful PATCH from an older service', async () => {
+  const headers = { 'content-type': 'application/json', 'accept-patch': 'application/vnd.vibeterm.commands+json' }
+  const external = { ...config, commands: addedCommands, presetGroups: [{ ...config.presetGroups[0], label: 'external' }] }
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify(config), { headers: { ...headers, etag: '"old"' } }))
+    .mockResolvedValueOnce(json({ success: true }))
+    .mockResolvedValueOnce(json(external))
+  vi.stubGlobal('fetch', fetcher)
+  await loadUserConfig()
+  await saveUserConfig({ commands: addedCommands })
+  expect(await loadUserConfig()).toEqual(external)
+  expect(fetcher.mock.calls[2][1].headers['If-None-Match']).toBe('"old"')
+})
+
 it('keeps a rejected early edit and waits for a full config before an explicit fallback POST', async () => {
   const { response, chunks, prefix, data } = configStream()
   const fresh = { ...config, extension: { retained: ['value'] }, presetGroups: [{ ...config.presetGroups[0], label: 'edited on the replacement service' }] }

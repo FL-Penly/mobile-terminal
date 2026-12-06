@@ -649,6 +649,46 @@ async fn config_commands_patch_preserves_current_disk_fields_and_rejects_invalid
 
 #[tokio::test]
 #[serial]
+async fn commands_patch_returns_the_new_grouped_etag_only_for_a_matching_base() {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::set(&[("HOME", home.path().to_str().unwrap())]);
+    let app = test_app();
+    let grouped = "/api/user-config?view=grouped";
+    let initial = send_get(app.clone(), grouped).await;
+    let edit = || {
+        app.clone().oneshot(
+            Request::patch("/api/user-config")
+                .header("content-type", &initial.headers()["accept-patch"])
+                .header("vibeterm-config-base", &initial.headers()["etag"])
+                .body(Body::from(r#"{"commands":[]}"#))
+                .unwrap(),
+        )
+    };
+    let saved = edit().await.unwrap();
+    assert_eq!(saved.status(), 200);
+    let fresh = send_get(app.clone(), grouped).await;
+    assert_ne!(initial.headers()["etag"], fresh.headers()["etag"]);
+    assert_eq!(
+        saved.headers()["vibeterm-config-etag"],
+        fresh.headers()["etag"]
+    );
+
+    let path = home.path().join(".vibeterm.json");
+    std::fs::write(&path, r#"{"external":12345678901234567890123}"#).unwrap();
+    let merged = edit().await.unwrap();
+    assert_eq!(merged.status(), 200);
+    assert!(!merged.headers().contains_key("vibeterm-config-etag"));
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        r#"{"commands":[],"external":12345678901234567890123}"#,
+    );
+}
+
+#[tokio::test]
+#[serial]
 async fn grouped_config_prefix_is_an_exact_utf8_byte_count_before_templates() {
     use flate2::read::GzDecoder;
     use http_body_util::BodyExt;

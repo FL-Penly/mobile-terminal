@@ -81,6 +81,39 @@ async fn goal_workspace_round_trips_and_uses_atomic_file() {
 
 #[tokio::test]
 #[serial]
+async fn goal_refresh_checks_the_disk_revision_before_returning_an_empty_response() {
+    use http_body_util::BodyExt;
+    let home = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::set(&[("HOME", home.path().to_str().unwrap())]);
+    let data = workspace();
+    let saved = save_workspace(data.clone()).await;
+    let tag = saved.headers()["etag"].to_str().unwrap();
+    let get = || {
+        test_app().oneshot(
+            Request::get("/api/goal-workspace")
+                .header("accept", "application/vnd.vibeterm.goal-dict+json, application/json")
+                .header("if-none-match", format!("W/{tag}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let unchanged = get().await.unwrap();
+    assert_eq!(unchanged.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(unchanged.headers()["etag"], tag);
+    assert_eq!(unchanged.headers()["cache-control"], "no-store");
+    assert!(unchanged.into_body().collect().await.unwrap().to_bytes().is_empty());
+
+    let mut changed = data;
+    changed["workingCopies"][0]["title"] = json!("edited outside the browser");
+    std::fs::write(home.path().join("promptgoal/workspace.json"), serde_json::to_vec(&changed).unwrap()).unwrap();
+    let fresh = get().await.unwrap();
+    assert_eq!(fresh.status(), StatusCode::OK);
+    assert_ne!(fresh.headers()["etag"], tag);
+    assert_eq!(body_json(fresh).await, changed);
+}
+
+#[tokio::test]
+#[serial]
 async fn goal_workspace_requires_a_revision_and_preserves_existing_data() {
     let temp = tempfile::TempDir::new().unwrap();
     let home = temp.path().to_string_lossy().to_string();

@@ -889,6 +889,7 @@ dependencies = [
  "clap",
  "flate2",
  "futures-util",
+ "getrandom",
  "http-body-util",
  "nix",
  "portable-pty",

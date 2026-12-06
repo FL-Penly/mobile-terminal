@@ -266,7 +266,7 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return generation
   }, [])
 
-  const previousAttach = useRef<{ pane: string; cache: AttachCache } | null>(null)
+  const previousAttach = useRef<{ pane: string; cache: AttachCache; resume?: string } | null>(null)
   const connectRef = useRef<(nextTarget: TerminalTarget, generation: number, reconnecting: boolean) => void>(() => undefined)
   const switchTerminalRef = useRef<(mux: TerminalMux, paneId?: string) => void>(() => undefined)
 
@@ -287,10 +287,13 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const wsParams = nextTarget.mux === 'herdr'
       ? `?mux=herdr&pane=${encodeURIComponent(nextTarget.paneId ?? '')}`
       : ''
-    const previous = previousAttach.current?.pane === nextTarget.paneId ? [...previousAttach.current.cache.blocks] : []
+    const saved = previousAttach.current?.pane === nextTarget.paneId ? previousAttach.current : null
+    const previous = saved ? [...saved.cache.blocks] : []
     const retained = nextTarget.mux === 'herdr' ? new AttachCache() : null
-    const initial = previous.length === 0 && hasMeasuredSize.current ? dimensionsRef.current : null
-    const upgradeProtocol = retained ? 'tty.herdr.v1' : 'tty.pty.v1'
+    const resume = previous.length && saved?.resume ? `tty.herdr.resume.${saved.resume}.${previous.length}` : null
+    const initial = (previous.length === 0 || resume) && hasMeasuredSize.current ? dimensionsRef.current : null
+    const protocols = !initial ? ['tty'] : resume ? [resume, 'tty']
+      : retained ? ['tty.herdr.v2', 'tty.herdr.v1', 'tty'] : ['tty.pty.v1', 'tty']
     const sizeQuery = initial ? `${wsParams ? '&' : '?'}size=${initial.cols}x${initial.rows}` : ''
     const wsUrl = `${protocol}//${host}${path}/ws${wsParams}${sizeQuery}`
 
@@ -298,7 +301,7 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     let opened = false
     let receivedOutput = false
     markStartup('ws-start')
-    const ws = new WebSocket(wsUrl, initial ? [upgradeProtocol, 'tty'] : ['tty'])
+    const ws = new WebSocket(wsUrl, protocols)
     ws.binaryType = 'arraybuffer'
     wsRef.current = ws
 
@@ -368,7 +371,7 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setClientTty(null)
       const { cols, rows } = dimensionsRef.current
       try {
-        if (ws.protocol === upgradeProtocol && initial) {
+        if (initial && ws.protocol !== 'tty' && protocols.includes(ws.protocol)) {
           if (cols !== initial.cols || rows !== initial.rows) {
             ws.send(encoder.encode('1' + JSON.stringify({ columns: cols, rows })))
           }
@@ -436,7 +439,7 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (control?.type === 'hello') {
           cacheAccepted = Boolean(retained && control.features.includes('attach-cache'))
           previousAttach.current = cacheAccepted && retained && nextTarget.paneId
-            ? { pane: nextTarget.paneId, cache: retained } : null
+            ? { pane: nextTarget.paneId, cache: retained, resume: control.resume } : null
           if (control.features.includes('deflate') && inflater === null) {
             inflater = createOutputInflater(handleOutputChunk)
           }

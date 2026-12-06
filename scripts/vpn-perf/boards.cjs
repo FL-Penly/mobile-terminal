@@ -78,6 +78,25 @@ async function main() {
           if (kind === 'goal') {
             assert.notEqual(disk.templates[0].updatedAt,date)
             assert.deepEqual(disk,{...workspace,templates:[{...templates[0],title:'LAB EDITED',updatedAt:disk.templates[0].updatedAt},...templates.slice(1)]})
+            // The refresh control is available in the landscape layout.
+            await page.setViewportSize({width:844, height:390})
+            const requests = []
+            const record = req => {
+              if (new URL(req.url()).pathname === '/api/goal-workspace') requests.push(req.method())
+            }
+            page.on('request', record)
+            const revalidated = page.waitForResponse(res => res.request().method() === 'GET' &&
+              new URL(res.url()).pathname === '/api/goal-workspace')
+            const refreshStart = Date.now()
+            await page.locator('#reload').click()
+            const read = await revalidated
+            await page.waitForFunction(() => document.querySelector('#status')?.textContent === '已加载')
+            row.refreshMs = Date.now() - refreshStart
+            row.refreshStatus = read.status()
+            row.refreshRequests = requests
+            page.off('request', record)
+            assert.deepEqual(JSON.parse(fs.readFileSync(file)), disk)
+            assert.equal(await page.locator('#detail h2').first().textContent(), 'LAB EDITED')
           } else {
             assert.deepEqual(disk,{...config,activePresetGroupId:config.presetGroups[1].id,presets:config.presetGroups[1].presets})
           }

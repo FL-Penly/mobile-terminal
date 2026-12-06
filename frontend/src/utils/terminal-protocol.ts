@@ -13,13 +13,13 @@ export const RTT_PROBE_INTERVAL_MS = 5000
 const encoder = new TextEncoder()
 
 export type ControlMessage =
-  | { type: 'hello'; features: string[] }
+  | { type: 'hello'; features: string[]; resume?: string }
   | { type: 'heartbeat' }
   | { type: 'closed'; reason: string; retry: boolean }
   | { type: 'pong'; id: number }
 
 export const encodeInitMessage = (cols: number, rows: number, blocks?: string[]): Uint8Array => (
-  encoder.encode(JSON.stringify({ AuthToken: '', columns: cols, rows, ...(blocks ? { features: [...FEATURES, 'attach-cache'], blocks } : { features: FEATURES }) }))
+  encoder.encode(JSON.stringify({ AuthToken: '', columns: cols, rows, ...(blocks ? { features: [...FEATURES, 'attach-cache', 'attach-resume'], blocks } : { features: FEATURES }) }))
 )
 
 export const parseControlMessage = (payload: Uint8Array): ControlMessage | null => {
@@ -29,7 +29,8 @@ export const parseControlMessage = (payload: Uint8Array): ControlMessage | null 
     if (value.type === 'heartbeat') return { type: 'heartbeat' }
     if (value.type === 'hello' && 'features' in value && Array.isArray(value.features)
       && value.features.every(feature => typeof feature === 'string')) {
-      return { type: 'hello', features: value.features }
+      const resume = 'resume' in value && typeof value.resume === 'string' && /^[0-9a-f]{32}$/.test(value.resume) ? value.resume : undefined
+      return { type: 'hello', features: value.features, resume }
     }
     if (value.type === 'pong' && 'id' in value && typeof value.id === 'number') {
       return { type: 'pong', id: value.id }

@@ -54,7 +54,7 @@ fn control_frame(value: serde_json::Value) -> Bytes {
     frame.into()
 }
 
-pub fn hello_frame(features: &Features) -> Option<Bytes> {
+pub fn hello_frame(features: &Features, resume: Option<&str>) -> Option<Bytes> {
     let accepted: Vec<_> = [
         ("heartbeat", features.heartbeat),
         ("attach-cache", features.attach_cache),
@@ -65,7 +65,11 @@ pub fn hello_frame(features: &Features) -> Option<Bytes> {
     .into_iter()
     .filter_map(|(name, enabled)| enabled.then_some(name))
     .collect();
-    (!accepted.is_empty()).then(|| control_frame(json!({"type": "hello", "features": accepted})))
+    (!accepted.is_empty()).then(|| {
+        let mut hello = json!({"type": "hello", "features": accepted});
+        if let Some(token) = resume { hello["resume"] = token.into() }
+        control_frame(hello)
+    })
 }
 
 pub fn terminal_gone_frame(reason: &str) -> Bytes {
@@ -159,11 +163,11 @@ mod tests {
 
     #[test]
     fn control_frames_preserve_the_wire_contract() {
-        assert!(hello_frame(&Features::default()).is_none());
+        assert!(hello_frame(&Features::default(), None).is_none());
         let hello = hello_frame(&Features {
             deflate: true,
             ..Features::default()
-        })
+        }, None)
         .unwrap();
         assert_eq!(hello[0], CONTROL_PREFIX);
         assert_eq!(

@@ -22,6 +22,8 @@ class MockWebSocket {
   static instances: MockWebSocket[] = []
 
   readonly url: string
+  readonly protocols?: string | string[]
+  protocol = ''
   readyState = MockWebSocket.CONNECTING
   binaryType = ''
   onopen: (() => void) | null = null
@@ -31,8 +33,9 @@ class MockWebSocket {
   send = vi.fn<(data: ArrayBufferView) => void>()
   close = vi.fn(() => { this.readyState = MockWebSocket.CLOSED })
 
-  constructor(url: string, _protocols?: string | string[]) {
+  constructor(url: string, protocols?: string | string[]) {
     this.url = url
+    this.protocols = protocols
     MockWebSocket.instances.push(this)
   }
 
@@ -485,6 +488,38 @@ describe('TerminalContext', () => {
     expect(JSON.parse(new TextDecoder().decode(ws.send.mock.calls[0][0]))).toEqual({
       AuthToken: '', columns: 80, rows: 24, features: ['heartbeat', 'deflate', 'rtt'],
     })
+  })
+
+  it.each(['tty', 'resume'])('handles %s selection and a resize while the warm socket is opening', selected => {
+    vi.stubGlobal('WebSocket', MockWebSocket)
+    window.history.replaceState({}, '', '/?mux=herdr&pane=t1')
+    render(<TerminalProvider><ContextCapture /></TerminalProvider>)
+    const ws = MockWebSocket.instances[0]
+    const token = 'a'.repeat(32)
+    act(() => {
+      ws.open()
+      getContext().resize(52, 46)
+      ws.onmessage?.({ data: new TextEncoder().encode(`4{"type":"hello","features":["attach-cache"],"resume":"${token}"}`).buffer })
+      const frame = new Uint8Array(2 + 20 + 2048)
+      frame.set([55, 254])
+      ws.onmessage?.({ data: frame.buffer })
+      getContext().reconnect()
+    })
+    const warm = MockWebSocket.instances[1]
+    expect(warm.protocols).toEqual([`tty.herdr.resume.${token}.1`, 'tty'])
+    expect(warm.url).toMatch(/pane=t1&size=52x46$/)
+    expect(warm.url).not.toContain(token)
+    warm.protocol = selected === 'tty' ? 'tty' : `tty.herdr.resume.${token}.1`
+    act(() => { getContext().resize(54, 48); warm.open() })
+    expect(warm.send).toHaveBeenCalledTimes(1)
+    const sent = new TextDecoder().decode(warm.send.mock.calls[0][0])
+    if (selected === 'tty') {
+      const init = JSON.parse(sent)
+      expect(init.blocks).toEqual(['0'.repeat(40)])
+      expect([init.columns, init.rows]).toEqual([54, 48])
+    } else {
+      expect(sent).toBe('1{"columns":54,"rows":48}')
+    }
   })
 
   it('measures the link round trip with one ping in flight at a time', () => {

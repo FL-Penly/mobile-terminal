@@ -36,6 +36,10 @@ export function bundleXterm() {
         // by xterm-zerolag-input's cell measurement outside this bundle.
         mangleProps: /^_[a-zA-Z]/,
         reserveProps: /^_(core|renderService)$/,
+        // Minify the shared addon code before Vite combines it with the app.
+        // Inline notices avoid a separate list of source paths in the HTML.
+        minify: true,
+        legalComments: 'inline',
         target: 'esnext',
         bundle: true,
         format: 'esm',

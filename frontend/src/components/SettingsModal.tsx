@@ -146,6 +146,7 @@ interface ConfigDownload {
   etag: string | null
   config: Promise<UserConfig>
   preview: CommandPreview
+  savedCommands?: UserCommand[]
 }
 
 let lastConfig: ConfigDownload | undefined
@@ -252,12 +253,14 @@ export async function loadUserConfig(onCommands?: CommandListener, full = false,
       if (!full) lastConfig = download.etag ? download : undefined
     }
     if (onCommands && acceptsCommandsPatch) {
-      if (download.preview.commands) onCommands(download.preview.commands)
+      if (download.savedCommands) onCommands(download.savedCommands)
+      else if (download.preview.commands) onCommands(download.preview.commands)
       else download.preview.listeners.add(onCommands)
     }
-    return await download.config
+    const config = await download.config
+    return download.savedCommands ? { ...config, commands: download.savedCommands } : config
   } catch (error) {
-    if (download && download === lastConfig) lastConfig = undefined
+    if (download && download.config === lastConfig?.config) lastConfig = undefined
     throw error
   } finally {
     clearTimeout(timer)
@@ -286,9 +289,10 @@ export function canPatchGroup(config: UserConfig, previous?: UserConfig): boolea
       || Object.is(value, (previous as unknown as Record<string, unknown>)[key])))
 }
 
-async function sendConfig(json: string, method: 'PATCH' | 'POST', media: string): Promise<Response> {
+async function sendConfig(json: string, method: 'PATCH' | 'POST', media: string, base?: string | null): Promise<Response> {
   let body: string | Blob = json
   const headers: Record<string, string> = { 'Content-Type': media }
+  if (base) headers['vibeterm-config-base'] = base
   const plain = new Blob([json])
   if (acceptsGzip && plain.size >= 4096 && typeof CompressionStream === 'function') {
     try {
@@ -335,8 +339,9 @@ export async function saveUserConfig(config: ConfigEdit, previous?: UserConfig):
   } else if (legacy && samePresetSettings(legacy.config, config)) {
     json = legacy.before + JSON.stringify(config.commands) + legacy.after
   } else json = JSON.stringify(serializeUserConfig(config))
+  const download = commandsOnly ? lastConfig : undefined
   const res = groupOnly && !acceptsGroupPatch ? null : await sendConfig(json, commandsOnly || groupOnly ? 'PATCH' : 'POST',
-    commandsOnly ? commandsPatch : groupOnly ? groupPatch : 'application/json')
+    commandsOnly ? commandsPatch : groupOnly ? groupPatch : 'application/json', download?.etag)
   if (full && groupOnly && (!res || res.status === 405 || res.status === 415)) {
     let source = ''
     const fresh = await loadUserConfig(undefined, true, text => { source = text })
@@ -363,6 +368,12 @@ export async function saveUserConfig(config: ConfigEdit, previous?: UserConfig):
     }
     if (res.status === 400 || res.status === 415) acceptsGzip = false
     throw new Error(`Config save failed: HTTP ${res.status}`)
+  }
+  if (download && download === lastConfig) {
+    // Only a server that patched this exact revision can advance its cached
+    // templates. The body may still be streaming from the preceding pane.
+    const etag = res.headers.get('vibeterm-config-etag')
+    if (etag) lastConfig = { ...download, etag, savedCommands: readCommands(config.commands) }
   }
   if (full && !groupOnly && !commandsOnly) {
     recordGroupSource(config, config.presetGroups, res.headers.get('vibeterm-group-revision'))
