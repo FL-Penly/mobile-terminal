@@ -6,7 +6,7 @@ edition = "2021"
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
-flate2 = "1"
+flate2 = "1.1.11"
 memchr = "2"
 getrandom = "0.3"
 tempfile = "3"

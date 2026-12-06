@@ -11,6 +11,16 @@ request = json.loads(reader.readline())
 if path := os.environ.get("TEST_CORE_RPC_SOCKET"):
     with socket.socket(socket.AF_UNIX) as sock:
         sock.connect(path)
+        if request["method"] == "events.subscribe":
+            sock.sendall(json.dumps(request).encode() + b"\n")
+            while data := sock.recv(16384):
+                writer.write(data)
+                writer.flush()
+            # Signal subscription EOF but retain the socket until our owner
+            # releases us. The peer can use this half-close as a read barrier.
+            os.close(1)
+            reader.read()
+            sys.exit(0)
         with sock.makefile("rb") as replies:
             while True:
                 sock.sendall(json.dumps(request).encode() + b"\n")

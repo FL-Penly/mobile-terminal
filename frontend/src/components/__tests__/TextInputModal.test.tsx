@@ -1,3 +1,4 @@
+import { Profiler } from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -31,6 +32,49 @@ describe('TextInputModal reliable send', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+
+  it('edits a nonempty native draft without committing the template controls', () => {
+    const commits = vi.fn()
+    const preset = { label: 'Append block', text: 'next' }
+    render(
+      <Profiler id="draft" onRender={commits}>
+        <TextInputModal isOpen onClose={vi.fn()} onSend={vi.fn()}
+          presetGroups={[{ id: 'group', label: 'Group', presets: [preset] }]}
+          activePresetGroupId="group" onActivePresetGroupChange={vi.fn()} onPresetGroupsChange={vi.fn()} />
+      </Profiler>,
+    )
+    const input = screen.getByPlaceholderText<HTMLTextAreaElement>('Type or paste text...')
+    fireEvent.change(input, { target: { value: 'ac' } })
+    const initialCommits = commits.mock.calls.length
+    fireEvent.change(input, { target: { value: 'a中c', selectionStart: 2, selectionEnd: 2 } })
+    expect(commits).toHaveBeenCalledTimes(initialCommits)
+    expect(input.selectionStart).toBe(2)
+    expect(sessionStorage.getItem('ttyd_text_input_draft')).toBe('a中c')
+    fireEvent.click(screen.getByRole('button', { name: 'Append block' }))
+    expect(input).toHaveValue('a中c\nnext')
+    fireEvent.change(input, { target: { value: '' } })
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+  })
+
+  it('keeps the capped textarea at its measured height until the draft can fit again', () => {
+    vi.stubGlobal('visualViewport', Object.assign(new EventTarget(), { height: 500 }))
+    renderModal(vi.fn())
+    const input = screen.getByPlaceholderText<HTMLTextAreaElement>('Type or paste text...')
+    let contentHeight = 600
+    const readAt: string[] = []
+    Object.defineProperty(input, 'scrollHeight', {
+      get: () => { readAt.push(input.style.height); return contentHeight },
+    })
+    fireEvent.change(input, { target: { value: 'long draft' } })
+    expect(input.style.height).toBe('200px')
+    readAt.length = 0
+    fireEvent.change(input, { target: { value: 'long draft plus a character' } })
+    expect(readAt).toEqual(['200px'])
+    contentHeight = 32
+    fireEvent.change(input, { target: { value: 'short' } })
+    expect(input.style.height).toBe('32px')
+    expect(input.style.overflowY).toBe('hidden')
   })
 
   it('fits an open draft to keyboard height without moving the caret or stealing focus', () => {

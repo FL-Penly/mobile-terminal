@@ -437,10 +437,31 @@ fn start_herdr_events(state: AppState) {
 
 async fn run_herdr_event_session(state: &AppState) -> Result<(), String> {
     let mut events = herdr::EventSubscription::connect().await?;
-    loop {
-        publish_herdr_snapshot(state, state.core.list().await?);
-        events.changed().await?;
-    }
+    let (dirty, mut revisions) = tokio::sync::watch::channel(());
+    // A refresh reads the complete current state. Keep one pending refresh
+    // when more notifications arrive during the two RPCs of an active read.
+    let observe = async move {
+        loop {
+            match events.changed().await {
+                Ok(()) => {
+                    dirty.send_replace(());
+                }
+                Err(error) => return Ok::<_, String>(error),
+            }
+        }
+    };
+    let refresh = async {
+        loop {
+            publish_herdr_snapshot(state, state.core.list().await?);
+            if revisions.changed().await.is_err() {
+                return Ok(());
+            }
+        }
+    };
+    // EOF drops the sender. Drain the final pending revision before reconnect.
+    // A failed list cancels the observer and releases its subscription.
+    let (error, ()) = tokio::try_join!(observe, refresh)?;
+    Err(error)
 }
 
 #[derive(Default)]
@@ -874,6 +895,7 @@ async fn handle_herdr_terminal(socket: WebSocket, state: AppState, pane_id: Stri
                         bytes
                     };
                     if let Some(packet) = attach_cache.as_mut().and_then(|cache| cache.pack(&bytes)) {
+                        encoder.yield_before_compression(packet.len()).await;
                         let Ok(frame) = encoder.encode_frame(&packet, b'7', b'6') else { break };
                         if ws_sender.send(Message::Binary(frame)).await.is_err() { break; }
                     } else if emit(&mut ws_sender, &mut encoder, &bytes).await.is_err() {
@@ -1421,6 +1443,7 @@ async fn emit(
     encoder: &mut OutputEncoder,
     payload: &[u8],
 ) -> Result<usize, String> {
+    encoder.yield_before_compression(payload.len()).await;
     let frame = match encoder.encode(payload) {
         Ok(frame) => frame,
         Err(error) => {

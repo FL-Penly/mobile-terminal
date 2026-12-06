@@ -1,4 +1,5 @@
 import { build } from 'esbuild'
+import { packUnicodeRanges } from './build-unicode-ranges.mjs'
 
 // The published ESM addons each embed their own xterm internals. Bundle the
 // sources shipped in those same locked packages once, including shared enums
@@ -42,6 +43,7 @@ export function bundleXterm() {
         legalComments: 'inline',
         target: 'esnext',
         bundle: true,
+        plugins: [packUnicodeRanges(packages)],
         format: 'esm',
         write: false,
       })

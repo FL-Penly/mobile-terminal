@@ -155,7 +155,11 @@ export const TextInputModal: React.FC<TextInputBarProps> = ({
   onPresetGroupsChange,
   prefill = null,
 }) => {
-  const [text, setText] = useState(() => sessionStorage.getItem(DRAFT_KEY) || '')
+  const currentText = useRef('')
+  const [hasText, setHasText] = useState(() => {
+    currentText.current = sessionStorage.getItem(DRAFT_KEY) || ''
+    return currentText.current.length > 0
+  })
   const [history, setHistory] = useState<string[]>(loadHistory)
   const [showHistory, setShowHistory] = useState(false)
   const [showGroups, setShowGroups] = useState(false)
@@ -168,11 +172,13 @@ export const TextInputModal: React.FC<TextInputBarProps> = ({
   const [deleteConfirm, setDeleteConfirm] = useState<number | null>(null)
   const [sendError, setSendError] = useState<string | null>(null)
   const [isSending, setIsSending] = useState(false)
-  const currentText = useRef(text)
-  currentText.current = text
   const [dumpResult, setDumpResult] = useState<DumpResult | null>(null)
   const [dumpError, setDumpError] = useState<string | null>(null)
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const attachTextarea = useCallback((node: HTMLTextAreaElement | null) => {
+    textareaRef.current = node
+    if (node) node.value = currentText.current
+  }, [])
   const activeGroup = presetGroups.find(group => group.id === activePresetGroupId) ?? presetGroups[0]
   const activePresets = activeGroup?.presets ?? []
   const groupVariables = useMemo(() => getGroupVariables(activePresets), [activePresets])
@@ -183,16 +189,29 @@ export const TextInputModal: React.FC<TextInputBarProps> = ({
     const ta = textareaRef.current
     if (!ta) return
     const maxHeight = (window.visualViewport?.height || window.innerHeight) * MAX_HEIGHT_RATIO
+    // An overflowing textarea at the current cap already exposes the full scroll height.
+    const capped = `${maxHeight}px`
+    if (ta.style.height === capped && ta.style.overflowY === 'auto' && ta.scrollHeight > maxHeight) return
     ta.style.height = `${SINGLE_LINE}px`
     const scrollH = ta.scrollHeight
     ta.style.height = `${Math.min(scrollH, maxHeight)}px`
     ta.style.overflowY = scrollH > maxHeight ? 'auto' : 'hidden'
   }, [])
 
+  const setDraft = useCallback((value: string) => {
+    const wasEmpty = currentText.current.length === 0
+    currentText.current = value
+    const input = textareaRef.current
+    // Native typing owns the caret and composition. Assign only for programmatic changes.
+    if (input && input.value !== value) input.value = value
+    if (wasEmpty !== (value.length === 0)) setHasText(value.length > 0)
+    autoResize()
+  }, [autoResize])
+
   useEffect(() => {
     if (isOpen) {
       const draft = sessionStorage.getItem(DRAFT_KEY)
-      if (draft) setText(draft)
+      if (draft) setDraft(draft)
       const timer = window.setTimeout(() => {
         const textarea = textareaRef.current
         if (!textarea) return
@@ -213,11 +232,7 @@ export const TextInputModal: React.FC<TextInputBarProps> = ({
       setManaging(false)
       setShowVariables(false)
     }
-  }, [isOpen, autoResize])
-
-  useEffect(() => {
-    autoResize()
-  }, [text, autoResize])
+  }, [isOpen, autoResize, setDraft])
 
   const lastPrefillIdRef = useRef<number | null>(null)
   useEffect(() => {
@@ -226,7 +241,7 @@ export const TextInputModal: React.FC<TextInputBarProps> = ({
     // Keep the user's unsent draft and add the quote after it.
     const draft = sessionStorage.getItem(DRAFT_KEY) ?? ''
     const nextText = draft.trim() ? `${draft.replace(/\s+$/, '')}\n\n${prefill.text}` : prefill.text
-    setText(nextText)
+    setDraft(nextText)
     setSendError(null)
     sessionStorage.setItem(DRAFT_KEY, nextText)
     setTimeout(() => {
@@ -236,19 +251,19 @@ export const TextInputModal: React.FC<TextInputBarProps> = ({
       textarea.setSelectionRange(nextText.length, nextText.length)
       textarea.scrollTop = textarea.scrollHeight
     }, 60)
-  }, [prefill])
+  }, [prefill, setDraft])
 
   useEffect(() => {
     setShowVariables(false)
   }, [activeGroup?.id])
 
   const handleTextChange = useCallback((value: string) => {
-    setText(value)
+    setDraft(value)
     setSendError(null)
     setDumpResult(null)
     setDumpError(null)
     sessionStorage.setItem(DRAFT_KEY, value)
-  }, [])
+  }, [setDraft])
 
   const pushHistory = useCallback((entry: string) => {
     setHistory(prev => {
@@ -259,6 +274,7 @@ export const TextInputModal: React.FC<TextInputBarProps> = ({
   }, [])
 
   const handleSend = useCallback(async () => {
+    const text = currentText.current
     if (!text || isSending) return
     setIsSending(true)
     try {
@@ -276,7 +292,7 @@ export const TextInputModal: React.FC<TextInputBarProps> = ({
       pushHistory(text)
       if (currentText.current !== text) return
       setSendError(null)
-      setText('')
+      setDraft('')
       sessionStorage.removeItem(DRAFT_KEY)
       onClose()
     } catch (error) {
@@ -285,9 +301,10 @@ export const TextInputModal: React.FC<TextInputBarProps> = ({
     } finally {
       setIsSending(false)
     }
-  }, [text, isSending, onSend, onClose, pushHistory])
+  }, [isSending, onSend, onClose, pushHistory, setDraft])
 
   const handleDump = useCallback(async () => {
+    const text = currentText.current
     if (!text) return
     setDumpResult(null)
     setDumpError(null)
@@ -299,7 +316,7 @@ export const TextInputModal: React.FC<TextInputBarProps> = ({
       console.error('[TextInputModal] Failed to dump text:', error)
       setDumpError(error instanceof Error ? error.message : '落盘失败，请重试。')
     }
-  }, [text])
+  }, [])
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (!e.nativeEvent.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
@@ -316,6 +333,7 @@ export const TextInputModal: React.FC<TextInputBarProps> = ({
   }
 
   const applyPreset = (preset: UserPreset) => {
+    const text = currentText.current
     hapticTap()
     const sep = text && !text.endsWith('\n') ? '\n' : ''
     const nextText = text + sep + preset.text
@@ -643,8 +661,7 @@ export const TextInputModal: React.FC<TextInputBarProps> = ({
           ✕
         </button>
         <textarea
-          ref={textareaRef}
-          value={text}
+          ref={attachTextarea}
           onChange={e => handleTextChange(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder="Type or paste text..."
@@ -654,7 +671,7 @@ export const TextInputModal: React.FC<TextInputBarProps> = ({
         />
         <button
           onClick={() => { void handleDump() }}
-          disabled={!text}
+          disabled={!hasText}
           aria-label="落盘并复制路径"
           title="落盘并复制路径"
           className="shrink-0 px-2 h-8 bg-bg-tertiary text-text-primary border border-border-subtle text-xs rounded-lg font-medium active:opacity-80 disabled:opacity-40 mb-[1px]"
@@ -663,7 +680,7 @@ export const TextInputModal: React.FC<TextInputBarProps> = ({
         </button>
         <button
           onClick={() => { void handleSend() }}
-          disabled={!text || isSending}
+          disabled={!hasText || isSending}
           className="shrink-0 px-3 h-8 bg-accent-blue text-white text-sm rounded-lg font-medium active:opacity-80 disabled:opacity-40 mb-[1px]"
         >
           {isSending ? '发送中…' : 'Send'}

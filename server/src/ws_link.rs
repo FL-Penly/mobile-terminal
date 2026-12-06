@@ -105,6 +105,14 @@ impl OutputEncoder {
         }
     }
 
+    // A bulk sender can have both its input queue and socket ready for many
+    // consecutive frames. Let other tasks run before the next large deflate.
+    pub async fn yield_before_compression(&self, len: usize) {
+        if self.compressor.is_some() && len >= 16 * 1024 {
+            tokio::task::yield_now().await;
+        }
+    }
+
     pub fn encode(&mut self, payload: &[u8]) -> std::io::Result<Bytes> {
         self.encode_frame(payload, OUTPUT_PREFIX, DEFLATE_OUTPUT_PREFIX)
     }
@@ -203,6 +211,9 @@ mod tests {
             })
             .collect();
         for payload in [
+            // With flate2 1.1.10 this frame fills the writer buffer and
+            // leaves the final four bytes waiting for another frame.
+            entropy[..63_494].to_vec(),
             "first 中文\n".as_bytes().to_vec(),
             b"x".to_vec(),
             entropy,
@@ -222,6 +233,7 @@ mod tests {
                 .decompress(&frame[1..], &mut output, flate2::FlushDecompress::Sync)
                 .unwrap();
             output.truncate((decoder.total_out() - before) as usize);
+            assert_eq!(output.len(), payload.len());
             assert_eq!(output, payload);
         }
         assert_eq!(
