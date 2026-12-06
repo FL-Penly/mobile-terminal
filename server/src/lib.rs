@@ -44,6 +44,8 @@ mod attach_cache;
 mod config_gzip;
 mod goal_dictionary;
 mod herdr;
+#[cfg(target_os = "linux")]
+mod pty_cwd;
 mod pty_io;
 mod pty_startup;
 mod static_cache;
@@ -83,6 +85,8 @@ struct Cli {
 pub struct AppState {
     shell: String,
     pty_startup: pty_startup::Startup,
+    #[cfg(target_os = "linux")]
+    pty_processes: pty_cwd::Processes,
     static_dir: PathBuf,
     client_tty: Arc<Mutex<Option<String>>>,
     git_contexts: Arc<Mutex<HashMap<String, String>>>,
@@ -103,6 +107,8 @@ impl AppState {
         Self {
             shell: shell.into(),
             pty_startup: pty_startup::Startup::default(),
+            #[cfg(target_os = "linux")]
+            pty_processes: pty_cwd::Processes::default(),
             static_dir,
             client_tty: Arc::new(Mutex::new(None)),
             git_contexts: Arc::new(Mutex::new(HashMap::new())),
@@ -370,8 +376,26 @@ fn start_tmux_discovery_with(state: AppState, scanner: Arc<TmuxScanner>) {
 
 #[derive(Clone, Default)]
 struct TmuxSnapshot {
+    packed_rows: Arc<OnceLock<Option<String>>>,
     data: Arc<DiscoverySnapshot>,
     scanned_at: u64,
+}
+
+impl TmuxSnapshot {
+    fn compressed_rows(&self) -> Option<&str> {
+        self.packed_rows
+            .get_or_init(|| {
+                use base64::{engine::general_purpose::STANDARD, Engine};
+                use std::io::Write;
+                let json = serde_json::to_vec(self.data.as_ref()).ok()?;
+                let mut encoder =
+                    flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+                encoder.write_all(&json).ok()?;
+                let gzip = encoder.finish().ok()?;
+                (gzip.len().div_ceil(3) * 4 + 16 < json.len()).then(|| STANDARD.encode(gzip))
+            })
+            .as_deref()
+    }
 }
 
 fn update_tmux_snapshot(state: &AppState, mut next: DiscoverySnapshot) -> bool {
@@ -383,6 +407,7 @@ fn update_tmux_snapshot(state: &AppState, mut next: DiscoverySnapshot) -> bool {
         return false;
     }
     current.data = Arc::new(next);
+    current.packed_rows = Default::default();
     true
 }
 
@@ -1016,8 +1041,12 @@ async fn handle_terminal(
         master: Box<dyn portable_pty::MasterPty + Send>,
         wrapper_pid: Option<u32>,
         restore_exists: Option<bool>,
+        #[cfg(target_os = "linux")]
+        process: Option<pty_cwd::Registration>,
     }
 
+    #[cfg(target_os = "linux")]
+    let processes = state.pty_processes.clone();
     let pty_result = tokio::task::spawn_blocking(move || -> Result<PtyHandles, String> {
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -1059,6 +1088,8 @@ async fn handle_terminal(
             master: pair.master,
             wrapper_pid,
             restore_exists: restore.exists(),
+            #[cfg(target_os = "linux")]
+            process: wrapper_pid.and_then(|pid| processes.register(pid)),
         })
     })
     .await;
@@ -1332,6 +1363,8 @@ async fn handle_terminal(
         }
     }
 
+    #[cfg(target_os = "linux")]
+    drop(pty.process);
     if let Some(pid) = wrapper_pid {
         let detached = tokio::task::spawn_blocking(move || {
             let owned = find_owned_tmux_clients(pid);
@@ -1544,7 +1577,8 @@ async fn api_cwd(
     axum::extract::State(state): axum::extract::State<AppState>,
 ) -> Json<serde_json::Value> {
     let (cwd, is_git) = tokio::task::spawn_blocking(move || {
-        let cwd = get_cwd(get_effective_client_tty(&state, None));
+        let tty = get_client_tty_from_state(&state);
+        let cwd = get_cwd(&state, tty.as_deref(), false);
         let is_git = is_git_repo(&cwd);
         (cwd, is_git)
     })
@@ -1606,10 +1640,10 @@ fn resolve_terminal_cwd(
                     )
                 })
         }
-        Some("tmux") | None => Ok(get_cwd(get_effective_client_tty(
-            state,
-            target.client_tty.clone(),
-        ))),
+        Some("tmux") | None => {
+            let tty = get_effective_client_tty(state, target.client_tty.clone());
+            Ok(get_cwd(state, tty.as_deref(), target.client_tty.is_some()))
+        }
         Some(other) => Err((
             StatusCode::BAD_REQUEST,
             "invalid_mux".into(),
@@ -1624,7 +1658,7 @@ fn resolve_git_worktree(
 ) -> Result<(String, String), ApiError> {
     let cwd = resolve_terminal_cwd(state, target)?;
     let git_root = match run_cmd_in("git", &["rev-parse", "--show-toplevel"], &cwd) {
-        Ok(root) => root.trim().to_string(),
+        Ok(root) => root.strip_suffix('\n').unwrap_or(&root).to_owned(),
         // Bare repositories and .git directories have no working-tree root.
         Err(_) if is_git_repo(&cwd) => cwd.clone(),
         Err(_) => return Err(not_git_repo(&cwd)),
@@ -1680,82 +1714,78 @@ fn get_git_context(state: &AppState, context: &str) -> Option<String> {
 
 // ─── CWD Detection (priority chain, like Python) ──────────────────────────
 
-fn get_cwd(client_tty: Option<String>) -> String {
-    // 1. Tmux pane path
-    if let Some(ref tty) = client_tty {
-        if let Some(path) = get_tmux_pane_path(tty) {
-            return path;
+fn get_cwd(state: &AppState, client_tty: Option<&str>, explicit_tty: bool) -> String {
+    client_tty.and_then(tmux_client_pane).and_then(|pane| pane.cwd)
+        .unwrap_or_else(|| shell_cwd(state, client_tty, explicit_tty))
+}
+
+fn shell_cwd(_state: &AppState, _client_tty: Option<&str>, _explicit_tty: bool) -> String {
+    let saved = std::fs::read_to_string(cwd_file_path()).ok();
+    let saved = saved.as_deref().map(|raw| raw.strip_suffix('\n').unwrap_or(raw))
+        .filter(|path| !path.trim().is_empty());
+
+    // Two shells can update the same prompt-hook file. For a known TTY use
+    // the hook's logical $PWD only if it points to that shell's live directory.
+    #[cfg(target_os = "linux")]
+    if _explicit_tty {
+        if let Some(cwd) = _state.pty_processes.cwd(_client_tty, true) {
+            if let Some(logical) = saved {
+                if logical != cwd && Path::new(logical).is_absolute()
+                    && std::fs::canonicalize(logical).ok().as_deref() == Some(Path::new(&cwd))
+                {
+                    return logical.to_owned();
+                }
+            }
+            return cwd;
         }
     }
-
-    // 2. CWD file
-    if let Ok(content) = std::fs::read_to_string(cwd_file_path()) {
-        let path = content.trim().to_string();
-        if !path.is_empty() {
-            return path;
-        }
+    if let Some(path) = saved {
+        return path.to_owned();
     }
 
-    // 3. ttyd child process CWD (Linux /proc)
-    if Path::new("/proc").is_dir() {
-        if let Some(cwd) = get_child_process_cwd() {
+    #[cfg(target_os = "linux")]
+    if !_explicit_tty {
+        if let Some(cwd) = _state.pty_processes.cwd(_client_tty, false) {
             return cwd;
         }
     }
 
-    // 4. Home directory fallback
     std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string())
 }
 
-fn get_tmux_pane_path(client_tty: &str) -> Option<String> {
-    let path = run_cmd(
-        "tmux",
-        &[
-            "display-message",
-            "-c",
-            client_tty,
-            "-p",
-            "#{pane_current_path}",
-        ],
-    )
-    .ok()?;
-    let path = path.trim().to_string();
-    if path.is_empty() {
-        None
-    } else {
-        Some(path)
-    }
+struct TmuxClientPane {
+    session: String,
+    cwd: Option<String>,
+    alternate: bool,
 }
 
-fn get_child_process_cwd() -> Option<String> {
-    // Find rust-terminal's child processes (the PTY shell)
-    let my_pid = std::process::id().to_string();
-    if let Ok(output) = run_cmd("pgrep", &["-P", &my_pid]) {
-        for child_pid in output.lines() {
-            let child_pid = child_pid.trim();
-            if child_pid.is_empty() {
-                continue;
-            }
-            let cwd_link = format!("/proc/{}/cwd", child_pid);
-            if let Ok(cwd) = std::fs::read_link(&cwd_link) {
-                return Some(cwd.to_string_lossy().to_string());
-            }
-            // Also check children of children (for tmux)
-            if let Ok(grandchildren) = run_cmd("pgrep", &["-P", child_pid]) {
-                for gc_pid in grandchildren.lines() {
-                    let gc_pid = gc_pid.trim();
-                    if gc_pid.is_empty() {
-                        continue;
-                    }
-                    let cwd_link = format!("/proc/{}/cwd", gc_pid);
-                    if let Ok(cwd) = std::fs::read_link(&cwd_link) {
-                        return Some(cwd.to_string_lossy().to_string());
-                    }
-                }
-            }
-        }
+fn tmux_client_pane(tty: &str) -> Option<TmuxClientPane> {
+    // The PTY device is the only value interpolated into a tmux format.
+    // list-clients binds the fields to one client even if a session is named like its tty.
+    if !tty.starts_with("/dev/") || !tty.bytes().all(|c| c.is_ascii_alphanumeric() || b"/._-+".contains(&c)) {
+        return None;
     }
-    None
+    let fields = "#{client_tty} #{alternate_on} #{client_session}:#{pane_current_path}!";
+    let query = format!("#{{?#{{==:#{{client_tty}},{tty}}},{fields},}}");
+    let output = run_cmd("tmux", &["list-clients", "-F", &query]).ok()?;
+    parse_tmux_client_pane(tty, &output)
+}
+
+fn parse_tmux_client_pane(tty: &str, output: &str) -> Option<TmuxClientPane> {
+    // Unmatched clients emit blank lines. The sentinel preserves trailing newlines in a path.
+    let row = output.trim_matches('\n').strip_suffix('!')?;
+    let (client, rest) = row.split_once(' ')?;
+    let (alternate, rest) = rest.split_once(' ')?;
+    // tmux reserves ':' in session names. A path may contain it or a newline.
+    let (session, cwd) = rest.split_once(':')?;
+    if client != tty || session.is_empty() {
+        return None;
+    }
+    Some(TmuxClientPane {
+        session: session.to_owned(),
+        cwd: (!cwd.is_empty()).then(|| cwd.to_owned()),
+        alternate: alternate == "1",
+    })
 }
 
 // ─── Git Operations (subprocess, matching Python exactly) ──────────────────
@@ -1766,7 +1796,7 @@ fn is_git_repo(path: &str) -> bool {
 
 fn get_git_root(path: &str) -> String {
     run_cmd_in("git", &["rev-parse", "--show-toplevel"], path)
-        .map(|s| s.trim().to_string())
+        .map(|root| root.strip_suffix('\n').unwrap_or(&root).to_owned())
         .unwrap_or_else(|_| path.to_string())
 }
 
@@ -1798,9 +1828,7 @@ fn git_root_and_branch(cwd: &str) -> Option<(String, String)> {
             .strip_prefix("true\n")
             .and_then(|body| body.trim_end_matches('\n').rsplit_once('\n'))
         {
-            if root == root.trim() {
-                return Some((root.to_owned(), branch.trim().to_owned()));
-            }
+            return Some((root.to_owned(), branch.trim().to_owned()));
         }
     }
     let root = get_git_root(cwd);
@@ -3995,9 +4023,7 @@ async fn api_tmux_quick_shell(
             }
         }
 
-        let cwd = get_tmux_pane_path(&client_tty)
-            .or_else(|| Some(get_cwd(Some(client_tty.clone()))))
-            .unwrap_or_else(|| std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string()));
+        let cwd = get_cwd(&operation_state, Some(&client_tty), true);
 
         let shell_command = format!("exec {}", operation_state.shell);
 
@@ -4088,22 +4114,8 @@ async fn api_tmux_pane_mode(
 ) -> Json<serde_json::Value> {
     let tui_active = tokio::task::spawn_blocking(move || {
         let client_tty = get_effective_client_tty(&state, query.client_tty);
-        let session = client_tty
-            .as_deref()
-            .and_then(|t| get_current_tmux_session(Some(t)));
-        match session {
-            Some(ref sess) => run_cmd(
-                "tmux",
-                &[
-                    "display-message",
-                    "-t",
-                    &format!("{}:", sess),
-                    "-p",
-                    "#{alternate_on}",
-                ],
-            )
-            .map(|s| s.trim() == "1")
-            .unwrap_or(false),
+        match client_tty {
+            Some(tty) => tmux_client_pane(&tty).is_some_and(|pane| pane.alternate),
             None => run_cmd("tmux", &["display-message", "-p", "#{alternate_on}"])
                 .map(|s| s.trim() == "1")
                 .unwrap_or(false),
@@ -4289,11 +4301,14 @@ fn tmux_page_range(history: u64, height: u64, before: u64) -> Option<(i64, i64)>
 
 #[derive(Deserialize)]
 struct EventsQuery {
+    list_encoding: Option<String>,
     client_tty: Option<String>,
     mux: Option<String>,
     #[allow(dead_code)]
     pane: Option<String>,
 }
+
+const MIN_COMPRESSED_SESSIONS: usize = 8;
 
 type TmuxPoll = tokio::sync::Mutex<Option<Arc<TmuxSample>>>;
 type TmuxPolls = HashMap<Option<String>, std::sync::Weak<TmuxPoll>>;
@@ -4324,6 +4339,29 @@ struct TmuxSample {
 }
 
 impl TmuxSample {
+    fn rows_event(&self, value: serde_json::Value) -> Event {
+        Event::default().data(
+            serde_json::json!({
+                "branch": self.status.branch,
+                "path": self.status.path,
+                "tuiActive": self.status.tui_active,
+                "tmux": {
+                    "rows": value,
+                    "currentSession": self.status.current_session,
+                    "scannedAt": self.status.snapshot.scanned_at,
+                }
+            })
+            .to_string(),
+        )
+    }
+
+    fn compressed_event(&self) -> Event {
+        match self.status.snapshot.compressed_rows() {
+            Some(encoded) => self.rows_event(serde_json::Value::String(encoded.to_owned())),
+            None => self.event(),
+        }
+    }
+
     fn event(&self) -> Event {
         self.event
             .get_or_init(|| {
@@ -4350,23 +4388,15 @@ impl TmuxSample {
 }
 
 fn tmux_status(state: &AppState, tty: Option<String>) -> TmuxStatus {
+    let explicit_tty = tty.is_some();
     let tty = get_effective_client_tty(state, tty);
-    let cwd = get_cwd(tty.clone());
+    let pane = tty.as_deref().and_then(tmux_client_pane);
+    let (current_session, active_cwd, tui_active) = match pane {
+        Some(pane) => (Some(pane.session), pane.cwd, pane.alternate),
+        None => (None, None, false),
+    };
+    let cwd = active_cwd.unwrap_or_else(|| shell_cwd(state, tty.as_deref(), explicit_tty));
     let (path, branch) = git_root_and_branch(&cwd).unwrap_or((cwd, String::new()));
-    let current_session = get_current_tmux_session(tty.as_deref());
-    let tui_active = current_session.as_ref().is_some_and(|session| {
-        run_cmd(
-            "tmux",
-            &[
-                "display-message",
-                "-t",
-                &format!("{}:", session),
-                "-p",
-                "#{alternate_on}",
-            ],
-        )
-        .is_ok_and(|value| value.trim() == "1")
-    });
     TmuxStatus {
         branch,
         path,
@@ -4407,6 +4437,7 @@ async fn api_events(
             .into_response();
     }
 
+    let compact = query.list_encoding.as_deref() == Some("gzip");
     let tty = query.client_tty;
     let poll = {
         let mut polls = state.tmux_polls.lock().unwrap_or_else(|e| e.into_inner());
@@ -4461,7 +4492,23 @@ async fn api_events(
             let changed = previous
                 .as_ref()
                 .is_none_or(|last| !last.status.matches(&sample.status));
-            let event = changed.then(|| Ok::<Event, Infallible>(sample.event()));
+            let event = if !changed {
+                None
+            } else if !compact
+                || sample.status.snapshot.data.sessions.len() < MIN_COMPRESSED_SESSIONS
+            {
+                Some(Ok::<Event, Infallible>(sample.event()))
+            } else if previous.as_ref().is_some_and(|last| {
+                Arc::ptr_eq(&last.status.snapshot.data, &sample.status.snapshot.data)
+            }) {
+                Some(Ok(sample.rows_event(serde_json::Value::Bool(false))))
+            } else {
+                let shared = sample.clone();
+                let event = tokio::task::spawn_blocking(move || shared.compressed_event())
+                    .await
+                    .ok()?;
+                Some(Ok(event))
+            };
             Some((event, Some(sample)))
         }
     })
@@ -7067,6 +7114,108 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tmux_sse_negotiates_rows_and_only_repeats_them_after_discovery_changes() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+
+        async fn stream(state: &AppState, encoding: &str) -> Body {
+            let response = build_router(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .uri(format!(
+                            "/api/events?client_tty=test-stream&list_encoding={encoding}"
+                        ))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert!(!response.headers().contains_key("content-encoding"));
+            response.into_body()
+        }
+        async fn next(body: &mut Body) -> serde_json::Value {
+            let frame = tokio::time::timeout(Duration::from_secs(6), body.frame())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .into_data()
+                .unwrap();
+            let payload = std::str::from_utf8(&frame)
+                .unwrap()
+                .trim()
+                .strip_prefix("data: ")
+                .unwrap();
+            serde_json::from_str(payload).unwrap()
+        }
+        fn decode(event: &serde_json::Value) -> serde_json::Value {
+            let bytes = STANDARD
+                .decode(event["tmux"]["rows"].as_str().unwrap())
+                .unwrap();
+            serde_json::from_reader(flate2::read::GzDecoder::new(bytes.as_slice())).unwrap()
+        }
+        let state = AppState::new("bash", PathBuf::from("."));
+        let mut snapshot = DiscoverySnapshot {
+            sessions: (0..MIN_COMPRESSED_SESSIONS)
+                .map(|index| TmuxSession {
+                    name: format!("项目-{index}"),
+                    windows: 1,
+                    attached: false,
+                    last_activity: 100,
+                })
+                .collect(),
+            scanned_at: 1,
+            ..DiscoverySnapshot::default()
+        };
+        update_tmux_snapshot(&state, snapshot.clone());
+        let plain = next(&mut stream(&state, "unsupported").await).await;
+        let mut compact = stream(&state, "gzip").await;
+        let initial = next(&mut compact).await;
+        assert_eq!(initial["tmux"]["scannedAt"], 1);
+        assert_eq!(decode(&initial)["sessions"], plain["tmux"]["sessions"]);
+        assert!(plain["tmux"].get("rows").is_none());
+
+        // Supply a new per-TTY status to the same poll, retaining the discovery
+        // snapshot. This also avoids modifying the developer's Git or tmux state.
+        let poll = state.tmux_polls.lock().unwrap()[&Some("test-stream".to_owned())]
+            .upgrade()
+            .unwrap();
+        {
+            let mut latest = poll.lock().await;
+            let first = latest.as_ref().unwrap();
+            *latest = Some(Arc::new(TmuxSample {
+                at: first.at + Duration::from_secs(1),
+                status: TmuxStatus {
+                    branch: "updated-branch".to_owned(),
+                    path: first.status.path.clone(),
+                    tui_active: true,
+                    current_session: Some("项目-1".to_owned()),
+                    snapshot: first.status.snapshot.clone(),
+                },
+                event: OnceLock::new(),
+            }));
+        }
+        let meta = next(&mut compact).await;
+        assert_eq!(meta["branch"], "updated-branch");
+        assert_eq!(meta["tmux"]["currentSession"], "项目-1");
+        assert_eq!(meta["tmux"]["rows"], false);
+
+        snapshot.sessions[0].name = "新的项目".to_owned();
+        snapshot.scanned_at = 2;
+        update_tmux_snapshot(&state, snapshot.clone());
+        let changed = next(&mut compact).await;
+        assert_eq!(changed["tmux"]["scannedAt"], 2);
+        assert_eq!(
+            decode(&changed)["sessions"],
+            serde_json::to_value(&snapshot.sessions).unwrap()
+        );
+        snapshot.sessions.truncate(1);
+        update_tmux_snapshot(&state, snapshot);
+        let small = next(&mut stream(&state, "gzip").await).await;
+        assert_eq!(small["tmux"]["sessions"][0]["name"], "新的项目");
+        assert!(small["tmux"].get("rows").is_none());
+    }
+
+    #[tokio::test]
     async fn herdr_sse_sends_the_initial_snapshot_before_updates_that_arrive_during_connect() {
         let state = AppState::new("bash", PathBuf::from("."));
         publish_herdr_snapshot(&state, serde_json::json!({"seq":1}));
@@ -7087,7 +7236,7 @@ mod tests {
     fn tmux_git_status_matches_the_individual_queries() {
         let temp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(temp.path()).unwrap();
-        let repo = root.join("repo\nwith a newline");
+        let repo = root.join(" repo\nwith a newline 仓库 ");
         let nested = repo.join("subdir");
         let bare = root.join("bare");
         std::fs::create_dir_all(&nested).unwrap();
@@ -7118,6 +7267,7 @@ mod tests {
             );
         };
         git(&["init", "-q", "-b", "initial"]);
+        assert_eq!(get_git_root(nested.to_str().unwrap()), repo.to_str().unwrap());
         git(&["init", "-q", "--bare", bare.to_str().unwrap()]);
         check(&root);
         check(&root.join("gone"));
@@ -7220,6 +7370,21 @@ mod tests {
         assert!(value["projectGroups"].is_array());
         assert!(value["otherSessions"].is_array());
         assert!(value.get("currentSession").is_some());
+    }
+
+    #[test]
+    fn tmux_client_sample_binds_session_mode_and_exact_directory_to_one_tty() {
+        let tty = "/dev/pts/12";
+        let sample = "\n/dev/pts/12 1  session $0 :/tmp/项目: one \n!\n\n";
+        let pane = parse_tmux_client_pane(tty, sample).unwrap();
+        assert_eq!(pane.session, " session $0 ");
+        assert_eq!(pane.cwd.as_deref(), Some("/tmp/项目: one \n"));
+        assert!(pane.alternate);
+        assert!(parse_tmux_client_pane("/dev/pts/1", sample).is_none());
+        assert!(parse_tmux_client_pane(tty, "  :\n").is_none());
+        let unavailable = parse_tmux_client_pane(tty, "/dev/pts/12 0 active:!\n").unwrap();
+        assert_eq!(unavailable.cwd, None);
+        assert!(!unavailable.alternate);
     }
 
     #[test]

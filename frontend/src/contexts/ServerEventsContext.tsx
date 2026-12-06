@@ -39,11 +39,28 @@ interface RawProjectGroup {
 }
 
 interface RawTmuxPayload {
+  rows?: string | false
   sessions?: RawTmuxSession[]
   currentSession?: string | null
   scannedAt?: number
   projectGroups?: RawProjectGroup[]
   otherSessions?: RawDiscoveredSession[]
+}
+
+// This payload contains discovery rows only. TTY-specific fields always come
+// from the enclosing event, including while another list is being decoded.
+async function decodeTmuxRows(encoded: string, signal: AbortSignal): Promise<RawTmuxPayload> {
+  const raw = atob(encoded)
+  const bytes = new Uint8Array(raw.length)
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
+  const input = new Response(bytes).body
+  if (!input) throw new Error('Missing compressed tmux session list')
+  const stream = input.pipeThrough(new DecompressionStream('gzip'), { signal })
+  const list: RawTmuxPayload = await new Response(stream).json()
+  if (!Array.isArray(list.sessions) || !Array.isArray(list.projectGroups) || !Array.isArray(list.otherSessions)) {
+    throw new Error('Invalid compressed tmux session list')
+  }
+  return list
 }
 
 export type AgentStatus = 'idle' | 'working' | 'blocked' | 'done' | 'unknown'
@@ -348,23 +365,74 @@ export const ServerEventsProvider: React.FC<{ children: React.ReactNode }> = ({ 
     if (mux === 'herdr') return
     if (!clientTty) return
     let eventSource: EventSource | null = null
+    let useGzip = typeof DecompressionStream === 'function'
+    let decoder: AbortController | undefined
     let reconnectTimer: number | null = null
     let stopped = false
     const connect = () => {
       if (stopped) return
-      eventSource = new EventSource(`/api/events?client_tty=${encodeURIComponent(clientTty)}`)
-      eventSource.onopen = () => stopPolling()
-      eventSource.onmessage = event => {
-        if (stopped) return
-        try {
-          applyData(JSON.parse(event.data) as EventPayload)
-        } catch (error) {
-          console.error('[ServerEvents] Invalid SSE payload:', error)
+      const params = new URLSearchParams({ client_tty: clientTty })
+      if (useGzip) params.set('list_encoding', 'gzip')
+      const source = new EventSource(`/api/events?${params}`)
+      eventSource = source
+      const abort = new AbortController()
+      decoder = abort
+      let previousRows: RawTmuxPayload | undefined
+      let pending: EventPayload | null = null
+      let pendingRows: RawTmuxPayload | string | undefined
+      let draining = false
+      const current = () => !stopped && eventSource === source
+      const recover = (error: unknown) => {
+        if (!current()) return
+        console.error('[ServerEvents] Invalid SSE payload:', error)
+        if (useGzip) {
+          useGzip = false
+          abort.abort()
+          source.close()
+          connect()
         }
       }
-      eventSource.onerror = () => {
-        if (stopped) return
-        eventSource?.close()
+      const drain = async () => {
+        draining = true
+        try {
+          while (pending && current()) {
+            const payload = pending
+            const rows = pendingRows
+            pending = null
+            pendingRows = undefined
+            if (typeof rows === 'string') previousRows = await decodeTmuxRows(rows, abort.signal)
+            else if (rows) previousRows = rows
+            if (!current()) return
+            if (payload.tmux && 'rows' in payload.tmux) {
+              if (!previousRows) throw new Error('Missing initial tmux session list')
+              const { currentSession, scannedAt } = payload.tmux
+              payload.tmux = { ...previousRows, currentSession, scannedAt }
+            }
+            applyData(payload)
+          }
+        } catch (error) {
+          recover(error)
+        } finally {
+          draining = false
+        }
+      }
+      source.onopen = () => { if (current()) stopPolling() }
+      source.onmessage = event => {
+        if (!current()) return
+        try {
+          // tmux publishes snapshots. While decoding one, retain only the latest
+          // metadata and the full set of rows it references.
+          const payload: EventPayload = JSON.parse(event.data)
+          const rows = payload.tmux?.rows
+          if (rows !== false) pendingRows = typeof rows === 'string' ? rows : payload.tmux
+          pending = payload
+          if (!draining) void drain()
+        } catch (error) { recover(error) }
+      }
+      source.onerror = () => {
+        if (stopped || eventSource !== source) return
+        abort.abort()
+        source.close()
         eventSource = null
         startPolling()
         if (reconnectTimer) window.clearTimeout(reconnectTimer)
@@ -374,6 +442,7 @@ export const ServerEventsProvider: React.FC<{ children: React.ReactNode }> = ({ 
     connect()
     return () => {
       stopped = true
+      decoder?.abort()
       eventSource?.close()
       if (reconnectTimer) window.clearTimeout(reconnectTimer)
       stopPolling()

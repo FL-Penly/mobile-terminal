@@ -1,4 +1,5 @@
 import { act, render, screen, waitFor } from '@testing-library/react'
+import { gzipSync } from 'fflate'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ServerEventsProvider, useServerEvents, useTerminalModes } from '../ServerEventsContext'
 
@@ -45,6 +46,94 @@ describe('ServerEventsProvider', () => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+  })
+
+  const rowList = (name: string) => ({
+    sessions: [{ name, attached: false, windows: 1, last_activity: 10 }],
+    projectGroups: [], otherSessions: [],
+  })
+  const packed = (name: string) => btoa(String.fromCharCode(...gzipSync(new TextEncoder().encode(JSON.stringify(rowList(name))))))
+  const ListProbe = () => {
+    const { branch, tmuxSessions, currentTmuxSession } = useServerEvents()
+    return <output>{[branch, tmuxSessions[0]?.name, currentTmuxSession].join('/')}</output>
+  }
+  const send = (source: EventSourceMock, branch: string, tmux: object) =>
+    source.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ branch, tmux }) }))
+  const holdFirstDecode = () => {
+    const original = Response.prototype.json
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const decoded: string[] = []
+    vi.spyOn(Response.prototype, 'json').mockImplementation(async function(this: Response) {
+      const data = await original.call(this)
+      if (data.sessions?.length) {
+        decoded.push(data.sessions[0].name)
+        if (decoded.length === 1) await gate
+      }
+      return data
+    })
+    return { release, decoded }
+  }
+
+  it('bounds pending work and keeps the newest rows with later metadata and an older initial GET', async () => {
+    let finishGet!: (response: Response) => void
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { finishGet = resolve })))
+    const { decoded, release } = holdFirstDecode()
+    render(<ServerEventsProvider><ListProbe /></ServerEventsProvider>)
+    const source = EventSourceMock.instances[0]
+    expect(source.url).toContain('list_encoding=gzip')
+    act(() => send(source, 'initial', { rows: packed('first') }))
+    await waitFor(() => expect(decoded).toEqual(['first']))
+    act(() => {
+      for (let i = 0; i < 40; i++) send(source, 'next', { rows: packed(`list-${i}`) })
+      send(source, 'latest', { rows: false, currentSession: '选中' })
+    })
+    expect(decoded).toEqual(['first'])
+    await act(async () => { release() })
+    await waitFor(() => expect(screen.getByText('latest/list-39/选中')).toBeInTheDocument())
+    expect(decoded).toEqual(['first', 'list-39'])
+    act(() => send(source, 'main', { rows: false, currentSession: 'other' }))
+    expect(screen.getByText('main/list-39/other')).toBeInTheDocument()
+    await act(async () => { finishGet(new Response(JSON.stringify(rowList('stale')))) })
+    expect(screen.getByText('main/list-39/other')).toBeInTheDocument()
+  })
+
+  it('ignores an outstanding decode and late metadata from a previous terminal', async () => {
+    const { decoded, release } = holdFirstDecode()
+    const view = render(<ServerEventsProvider><ListProbe /></ServerEventsProvider>)
+    const old = EventSourceMock.instances[0]
+    act(() => send(old, 'old', { rows: packed('previous') }))
+    await waitFor(() => expect(decoded).toEqual(['previous']))
+    terminalState.clientTty = '/dev/ttys002'
+    view.rerender(<ServerEventsProvider><ListProbe /></ServerEventsProvider>)
+    const current = EventSourceMock.instances[1]
+    act(() => send(current, 'here', rowList('current')))
+    act(() => send(old, 'stale', { rows: false }))
+    await act(async () => { release() })
+    expect(old.close).toHaveBeenCalled()
+    expect(screen.getByText('here/current/')).toBeInTheDocument()
+  })
+
+  it.each([['corrupt', 'AAAA'], ['missing initial rows', false]])('reconnects in plain mode after %s', async (_label, rows) => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    render(<ServerEventsProvider><ListProbe /></ServerEventsProvider>)
+    const old = EventSourceMock.instances[0]
+    act(() => send(old, 'bad', { rows }))
+    await waitFor(() => expect(EventSourceMock.instances).toHaveLength(2))
+    expect(old.close).toHaveBeenCalled()
+    const current = EventSourceMock.instances[1]
+    expect(current.url).not.toContain('list_encoding')
+    act(() => send(current, 'fixed', rowList('restored')))
+    expect(screen.getByText('fixed/restored/')).toBeInTheDocument()
+  })
+
+  it('requests the plain stream when the browser has no gzip decoder', async () => {
+    vi.stubGlobal('DecompressionStream', undefined)
+    render(<ServerEventsProvider><ListProbe /></ServerEventsProvider>)
+    const source = EventSourceMock.instances[0]
+    expect(source.url).not.toContain('list_encoding')
+    await act(async () => { send(source, 'compatible', rowList('plain')) })
+    expect(screen.getByText('compatible/plain/')).toBeInTheDocument()
   })
 
   it('does not rerender terminal mode consumers for unrelated session updates', async () => {
