@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
@@ -473,7 +474,7 @@ impl ReverseLines {
         let mut suffixes: Vec<Vec<u8>> = Vec::new();
         let mut suffix_len = 0;
         loop {
-            let newline = self.buf.iter().rposition(|byte| *byte == b'\n');
+            let newline = memchr::memrchr(b'\n', &self.buf);
             if newline.is_some() || self.pos == 0 {
                 let start = newline.map_or(0, |i| i + 1);
                 let offset = self.pos + start as u64;
@@ -578,7 +579,7 @@ impl Converter {
                         match item.get("type").and_then(Value::as_str) {
                             Some("text") => {
                                 if let Some(text) = item.get("text").and_then(Value::as_str) {
-                                    texts.push(text.to_string());
+                                    texts.push(text);
                                 }
                             }
                             Some("tool_result") => self.claude_tool_result(record, item),
@@ -615,27 +616,26 @@ impl Converter {
             return;
         };
         let is_error = item.get("is_error").and_then(Value::as_bool) == Some(true);
-        let content_text = tool_result_text(item.get("content"));
-        // Bash results carry clean stdout/stderr next to the model-facing text.
+        let content = content_texts(item.get("content"));
+        let exit_code = content
+            .strip_prefix("Exit code ")
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|code| code.parse().ok());
+        // Bash may store clean stdout/stderr separately from the model-facing text.
         let text = match record.get("toolUseResult") {
             Some(result @ Value::Object(_)) if result.get("stdout").is_some() => {
                 let stdout = result.get("stdout").and_then(Value::as_str).unwrap_or("");
                 let stderr = result.get("stderr").and_then(Value::as_str).unwrap_or("");
-                join_nonempty(stdout, stderr)
+                Cow::Owned(join_nonempty(stdout, stderr))
             }
-            _ => content_text.clone(),
+            _ => content,
         };
-        let exit_code: Option<i64> = content_text
-            .strip_prefix("Exit code ")
-            .and_then(|rest| rest.split_whitespace().next())
-            .and_then(|code| code.parse().ok());
-        let text = match (exit_code, text.strip_prefix("Exit code ")) {
-            (Some(_), Some(rest)) => rest
-                .split_once('\n')
-                .map(|(_, body)| body)
-                .unwrap_or("")
-                .to_string(),
-            _ => text,
+        let text = if exit_code.is_some() && text.starts_with("Exit code ") {
+            text.split_once('\n')
+                .map_or("", |(_, body)| body)
+                .to_owned()
+        } else {
+            text.into_owned()
         };
         self.pending_results.insert(
             id.to_string(),
@@ -649,7 +649,7 @@ impl Converter {
 
     fn claude_tool_use(&mut self, item: &Value, out: &mut BlockSink) {
         let name = item.get("name").and_then(Value::as_str).unwrap_or("Tool");
-        let input = item.get("input").cloned().unwrap_or(Value::Null);
+        let input = item.get("input").unwrap_or(&Value::Null);
         let result = item
             .get("id")
             .and_then(Value::as_str)
@@ -660,7 +660,7 @@ impl Converter {
             out.command(command, result);
             return;
         }
-        out.tool(name, &claude_tool_summary(name, &input));
+        out.tool(name, &claude_tool_summary(name, input));
     }
 
     // ─── Codex ─────────────────────────────────────────────────────────────
@@ -846,12 +846,17 @@ impl BlockSink {
         }
     }
 
-    fn command(&mut self, command: &str, output: ToolOutput) {
+    fn command(&mut self, command: &str, mut output: ToolOutput) {
+        output.text.truncate(output.text.trim_end().len());
+        // Release large whitespace tails without reallocating for an ordinary final newline.
+        if output.text.len() < output.text.capacity() / 2 {
+            output.text.shrink_to_fit();
+        }
         let id = self.next_id();
         self.blocks.push(Block::Command {
             id,
             command: command.trim().to_string(),
-            output: output.text.trim_end().to_string(),
+            output: output.text,
             is_error: output.is_error,
             exit_code: output.exit_code,
         });
@@ -967,22 +972,20 @@ fn codex_shell_command(value: Option<&Value>) -> Option<String> {
 }
 
 fn codex_call_output(output: Option<&Value>) -> ToolOutput {
-    let raw = match output {
-        Some(Value::String(text)) => text.clone(),
-        Some(value @ Value::Array(_)) => content_texts(Some(value)),
-        _ => String::new(),
-    };
-    // Legacy shell output is JSON: {"output": "...", "metadata": {"exit_code": N}}.
-    if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
-        if let Some(text) = parsed.get("output").and_then(Value::as_str) {
+    let raw = content_texts(output);
+    // Only JSON objects can have a legacy "output" field.
+    if raw.trim_start().starts_with('{') {
+        if let Ok(mut parsed) = serde_json::from_str::<Value>(&raw) {
             let exit_code = parsed
                 .pointer("/metadata/exit_code")
                 .and_then(Value::as_i64);
-            return ToolOutput {
-                text: text.to_string(),
-                is_error: exit_code.is_some_and(|code| code != 0),
-                exit_code,
-            };
+            if let Some(Value::String(text)) = parsed.get_mut("output") {
+                return ToolOutput {
+                    text: std::mem::take(text),
+                    is_error: exit_code.is_some_and(|code| code != 0),
+                    exit_code,
+                };
+            }
         }
     }
     let exit_code = raw
@@ -993,7 +996,7 @@ fn codex_call_output(output: Option<&Value>) -> ToolOutput {
     let text = raw
         .split_once("\nOutput:\n")
         .map(|(_, body)| body.to_string())
-        .unwrap_or(raw.clone());
+        .unwrap_or_else(|| raw.into_owned());
     ToolOutput {
         text,
         is_error: exit_code.is_some_and(|code| code != 0),
@@ -1017,29 +1020,33 @@ fn codex_patch_summary(input: &str) -> String {
     }
 }
 
-fn tool_result_text(content: Option<&Value>) -> String {
+fn content_texts(content: Option<&Value>) -> Cow<'_, str> {
     match content {
-        Some(Value::String(text)) => text.clone(),
-        Some(value @ Value::Array(_)) => content_texts(Some(value)),
-        _ => String::new(),
-    }
-}
-
-fn content_texts(content: Option<&Value>) -> String {
-    match content {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Array(items)) => items
-            .iter()
-            .filter(|item| {
-                matches!(
-                    item.get("type").and_then(Value::as_str),
-                    Some("text" | "input_text" | "output_text" | "Text")
-                )
-            })
-            .filter_map(|item| item.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
+        Some(Value::String(text)) => Cow::Borrowed(text),
+        Some(Value::Array(items)) => {
+            let mut texts = items
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item.get("type").and_then(Value::as_str),
+                        Some("text" | "input_text" | "output_text" | "Text")
+                    )
+                })
+                .filter_map(|item| item.get("text").and_then(Value::as_str));
+            let Some(first) = texts.next() else {
+                return Cow::Borrowed("");
+            };
+            let Some(second) = texts.next() else {
+                return Cow::Borrowed(first);
+            };
+            let mut joined = String::from(first);
+            for text in std::iter::once(second).chain(texts) {
+                joined.push('\n');
+                joined.push_str(text);
+            }
+            Cow::Owned(joined)
+        }
+        _ => Cow::Borrowed(""),
     }
 }
 

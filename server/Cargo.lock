@@ -891,6 +891,7 @@ dependencies = [
  "futures-util",
  "getrandom",
  "http-body-util",
+ "memchr",
  "nix",
  "portable-pty",
  "serde",

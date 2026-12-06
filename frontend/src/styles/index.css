@@ -73,6 +73,21 @@
 }
 
 @layer utilities {
+  .diff-line-number {
+    opacity: 0.5;
+  }
+
+  /* Tint just the glyphs so scrolling a large diff does not composite two
+     translucent table cells per row. Keep system colors in high-contrast mode. */
+  @supports (color: color-mix(in srgb, currentColor 50%, transparent)) {
+    @media (forced-colors: none) {
+      .diff-line-number {
+        opacity: 1;
+        color: color-mix(in srgb, currentColor 50%, transparent);
+      }
+    }
+  }
+
   .no-scrollbar::-webkit-scrollbar {
     display: none;
   }

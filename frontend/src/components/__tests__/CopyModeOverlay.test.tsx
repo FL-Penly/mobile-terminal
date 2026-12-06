@@ -122,6 +122,43 @@ describe('CopyModeOverlay', () => {
     }
   })
 
+  it('moves search highlights across groups on prepend and clears stale hits on a pane change', async () => {
+    terminal.mux = 'herdr'
+    terminal.paneId = 'first'
+    const recent = Array.from({ length: 130 }, (_, i) => i === 63 ? 'needle main' : `row ${i}`)
+    fetchMock.mockImplementation((url: string) => {
+      const parsed = new URL(url, 'http://localhost')
+      if (parsed.pathname.endsWith('transcript')) return Promise.resolve(json(transcriptPage))
+      if (parsed.searchParams.get('pane') === 'second') return Promise.resolve(json({ lines: ['plain', 'needle new'], cursor: 2 }))
+      return Promise.resolve(json(parsed.searchParams.get('before') === '0'
+        ? { lines: recent, cursor: 130, hasMore: true }
+        : { lines: ['needle old', 'older'], cursor: 132, hasMore: false }))
+    })
+    const view = render(<CopyModeOverlay lines={[]} initialScrollLine={0} onClose={vi.fn()} />)
+    await screen.findByText('needle main')
+    // jsdom has no layout implementation. Observe the requested scroll target.
+    let landed = -1
+    for (const index of [0, 1, 63, 65]) {
+      const row = gutter(index).parentElement!
+      row.scrollIntoView = () => { landed = index }
+    }
+    const hits = () => Array.from(document.querySelectorAll('[data-row] mark'), mark => Number(mark.closest('[data-row]')?.getAttribute('data-row')))
+    const search = screen.getByPlaceholderText('搜索终端内容…')
+    fireEvent.change(search, { target: { value: 'needle' } })
+    expect(hits()).toEqual([63])
+    fireEvent.click(screen.getByRole('button', { name: /往前翻页/ }))
+    await waitFor(() => expect(hits()).toEqual([0, 65]))
+    fireEvent.keyDown(search, { key: 'Enter' })
+    expect(landed).toBe(0)
+
+    terminal.paneId = 'second'
+    view.rerender(<CopyModeOverlay lines={[]} initialScrollLine={0} onClose={vi.fn()} />)
+    await waitFor(() => expect(hits()).toEqual([1]))
+    expect(landed).toBe(1)
+    fireEvent.change(search, { target: { value: 'no matches' } })
+    expect(hits()).toEqual([])
+  })
+
   it('moves only the dragged end when a handle is pulled', async () => {
     render(<CopyModeOverlay lines={LOCAL_LINES} initialScrollLine={0} onClose={vi.fn()} />)
     dragGutter(1, 2)

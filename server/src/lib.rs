@@ -3298,6 +3298,18 @@ async fn api_herdr_page_up(
 
 // ─── GET /api/herdr/transcript ─────────────────────────────────────────────
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TranscriptResponse<'a> {
+    pane_id: String,
+    agent: transcript::AgentKind,
+    agent_status: String,
+    session: std::borrow::Cow<'a, str>,
+    #[serde(flatten)]
+    page: transcript::TranscriptPage,
+    has_more: bool,
+}
+
 async fn api_herdr_transcript(
     axum::extract::State(state): axum::extract::State<AppState>,
     Query(query): Query<HerdrTranscriptQuery>,
@@ -3334,28 +3346,31 @@ async fn api_herdr_transcript(
     let before = query.before;
     let expected_session = query.session;
     let limit = query.limit.unwrap_or(transcript::DEFAULT_PAGE_BLOCKS);
+    let response_pane = pane_id.clone();
     let outcome = tokio::task::spawn_blocking(move || {
-        transcript::load(
+        let loaded = transcript::load(
             &pane_agent,
             &roots,
             before,
             limit,
             expected_session.as_deref(),
-        )
+        )?;
+        // Command output can be several MiB. Encode it on the same blocking
+        // worker that read the page so socket I/O stays responsive.
+        Ok(Json(TranscriptResponse {
+            pane_id: response_pane,
+            agent: loaded.agent,
+            agent_status,
+            session: loaded.path.to_string_lossy(),
+            has_more: loaded.page.cursor.is_some(),
+            page: loaded.page,
+        })
+        .into_response())
     })
     .await;
 
     match outcome {
-        Ok(Ok(loaded)) => Json(serde_json::json!({
-            "paneId": pane_id,
-            "agent": loaded.agent,
-            "agentStatus": agent_status,
-            "session": loaded.path.to_string_lossy(),
-            "blocks": loaded.page.blocks,
-            "cursor": loaded.page.cursor,
-            "hasMore": loaded.page.cursor.is_some(),
-        }))
-        .into_response(),
+        Ok(Ok(response)) => response,
         Ok(Err(error)) => {
             let status = match error {
                 transcript::TranscriptError::NoAgent | transcript::TranscriptError::NotFound(_) => {

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react'
+import React, { useEffect, useMemo, useRef } from 'react'
 import { COPY_FORMATS, type CopyFormat } from '../utils/copy-format'
 
 export interface CopySelection {
@@ -31,7 +31,7 @@ export const CopySheet: React.FC<CopySheetProps> = ({
   onHeightChange,
 }) => {
   const sheetRef = useRef<HTMLDivElement>(null)
-  const text = selection.getText(format)
+  const text = useMemo(() => selection.getText(format), [selection, format])
 
   useEffect(() => {
     const sheet = sheetRef.current

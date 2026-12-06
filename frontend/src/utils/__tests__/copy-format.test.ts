@@ -59,6 +59,12 @@ describe('markdown fences', () => {
 describe('formatTerminalText', () => {
   const lines = ['⏺ 改好了', '  ⎿  Updated src/a.ts', '➜  demo git:(main) npm test']
 
+  it('formats selections larger than the engine argument limit', () => {
+    const text = '  item `a`\n'.repeat(180000)
+    expect(stripLinePrefixes(text)).toBe('item `a`\n'.repeat(180000))
+    expect(toMarkdownCode(text)).toBe('```\n' + text + '\n```')
+  })
+
   it('produces each format from the same selection', () => {
     expect(formatTerminalText(lines, 'raw')).toBe(lines.join('\n'))
     expect(formatTerminalText(lines, 'strip')).toBe('改好了\n   Updated src/a.ts\nnpm test')

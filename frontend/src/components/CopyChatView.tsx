@@ -41,6 +41,29 @@ const CopyButton: React.FC<{ label: string; onClick: () => void }> = ({ label, o
   </button>
 )
 
+// Keep consecutive ordinary lines in one native text node so large command
+// output remains searchable and selectable without a React element per line.
+const HighlightedOutput = memo(({ text }: { text: string }) => {
+  if (!isErrorLine(text)) return <>{text}</>
+  const parts: React.ReactNode[] = []
+  let plainStart = 0
+  let start = 0
+  while (start < text.length) {
+    const newline = text.indexOf('\n', start)
+    const end = newline < 0 ? text.length : newline
+    const line = text.slice(start, end)
+    if (isErrorLine(line)) {
+      if (start > plainStart) parts.push(text.slice(plainStart, start))
+      parts.push(<span key={start} className="text-accent-red">{line}</span>)
+      plainStart = end
+    }
+    start = end + 1
+  }
+  if (plainStart < text.length) parts.push(text.slice(plainStart))
+  return <>{parts}</>
+})
+HighlightedOutput.displayName = 'HighlightedOutput'
+
 interface CardProps {
   block: TranscriptBlock
   agent: TranscriptPage['agent']
@@ -107,9 +130,11 @@ const Card = memo(({ block, agent, picked, expanded, onToggle, onToggleExpanded,
         </div>
       )
     case 'command': {
-      const outputLines = block.output ? block.output.split('\n') : []
-      const collapsible = outputLines.length > COLLAPSED_OUTPUT_LINES
-      const shown = collapsible && !expanded ? outputLines.slice(0, COLLAPSED_OUTPUT_LINES) : outputLines
+      const lineCount = countLines(block.output)
+      const collapsible = lineCount > COLLAPSED_OUTPUT_LINES
+      const shown = collapsible && !expanded
+        ? block.output.split('\n', COLLAPSED_OUTPUT_LINES).join('\n')
+        : block.output
       const status = block.isError
         ? <span className="rounded bg-tint-red/15 px-1.5 py-px text-[11px] text-accent-red">{block.exitCode !== undefined ? `退出码 ${block.exitCode}` : '失败'}</span>
         : null
@@ -121,22 +146,17 @@ const Card = memo(({ block, agent, picked, expanded, onToggle, onToggleExpanded,
               <span className="min-w-0 truncate">$ {block.command}</span>
               <CopyButton label="复制命令" onClick={() => onCopy(block.command, '命令')} />
             </div>
-            {outputLines.length > 0 ? (
+            {lineCount > 0 ? (
               <>
                 <pre className="m-0 overflow-x-auto px-2.5 py-2 font-mono text-xs leading-[1.6] text-text-primary whitespace-pre">
-                  {shown.map((line, index) => (
-                    <React.Fragment key={index}>
-                      {isErrorLine(line) ? <span className="text-accent-red">{line}</span> : line}
-                      {index < shown.length - 1 ? '\n' : ''}
-                    </React.Fragment>
-                  ))}
+                  <HighlightedOutput text={shown} />
                 </pre>
                 {collapsible && (
                   <button
                     onClick={() => onToggleExpanded(block.id)}
                     className="block w-full border-t border-border-subtle py-1.5 text-xs text-accent-blue"
                   >
-                    {expanded ? '收起' : `展开全部 ${outputLines.length} 行`}
+                    {expanded ? '收起' : `展开全部 ${lineCount} 行`}
                   </button>
                 )}
                 <div className="flex items-center justify-between gap-2 border-t border-border-subtle py-1 pl-2.5 pr-1.5 text-[11.5px] text-text-muted">

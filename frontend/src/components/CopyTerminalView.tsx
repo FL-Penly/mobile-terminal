@@ -108,7 +108,7 @@ interface RowGroupProps {
   start: number
   selectedFrom: number
   selectedTo: number
-  hits: ReadonlySet<number>
+  hits: ReadonlySet<number> | undefined
   currentHit: number | undefined
   query: string
 }
@@ -116,7 +116,7 @@ interface RowGroupProps {
 const RowGroup = memo(({ lines, start, selectedFrom, selectedTo, hits, currentHit, query }: RowGroupProps) => {
   const rows = []
   for (let index = start; index < Math.min(start + GROUP_SIZE, lines.length); index++) {
-    const hit = hits.has(index) ? (index === currentHit ? 'current' : 'other') : null
+    const hit = hits?.has(index) ? (index === currentHit ? 'current' : 'other') : null
     rows.push(<Row
       key={index}
       index={index}
@@ -173,7 +173,15 @@ export const CopyTerminalView: React.FC<CopyTerminalViewProps> = ({
     lines.forEach((line, index) => { if (line.toLowerCase().includes(needle)) hits.push(index) })
     return hits
   }, [lines, query])
-  const hitSet = useMemo(() => new Set(searchHits), [searchHits])
+  const hitsByGroup = useMemo(() => {
+    const groups: Set<number>[] = []
+    for (const hit of searchHits) {
+      const group = Math.floor(hit / GROUP_SIZE)
+      if (!groups[group]) groups[group] = new Set()
+      groups[group].add(hit)
+    }
+    return groups
+  }, [searchHits])
 
   const scrollRowIntoView = useCallback((index: number, block: ScrollLogicalPosition) => {
     const row = scrollRef.current?.querySelector(`[data-row="${index}"]`)
@@ -234,18 +242,19 @@ export const CopyTerminalView: React.FC<CopyTerminalViewProps> = ({
 
   const clearSelection = useCallback(() => setSelection(null), [])
 
+  const sheetSelection = dragging === 'fresh' ? null : selection
   useEffect(() => {
-    if (!selection || dragging === 'fresh') {
+    if (!sheetSelection) {
       onSelectionChange(null)
       return
     }
-    const { from, to } = toRange(selection)
+    const { from, to } = toRange(sheetSelection)
     onSelectionChange({
       label: `已选 ${rangeSize({ from, to })} 行`,
       getText: format => formatTerminalText(lines.slice(from, to + 1), format),
       clear: clearSelection,
     })
-  }, [selection, dragging, lines, onSelectionChange, clearSelection])
+  }, [sheetSelection, lines, onSelectionChange, clearSelection])
 
   const indexAtY = useCallback((y: number): number | null => {
     const scroller = scrollRef.current
@@ -414,15 +423,16 @@ export const CopyTerminalView: React.FC<CopyTerminalViewProps> = ({
               const start = group * GROUP_SIZE
               const end = start + GROUP_SIZE
               const selected = range && range.to >= start && range.from < end
+              const hits = hitsByGroup[group]
               return <RowGroup
                 key={start}
                 start={start}
                 lines={lines}
                 selectedFrom={selected ? Math.max(start - 1, range.from) : -1}
                 selectedTo={selected ? Math.min(end, range.to) : -1}
-                hits={hitSet}
+                hits={hits}
                 currentHit={currentHit >= start && currentHit < end ? currentHit : undefined}
-                query={query}
+                query={hits ? query : ''}
               />
             })}
           </div>

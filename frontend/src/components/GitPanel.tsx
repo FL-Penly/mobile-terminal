@@ -928,11 +928,11 @@ const InlineDiff: React.FC<{
 // The line cells depend only on the diff returned by Git.
 function makeDiffRow(type: DiffLine['type']): HTMLTableRowElement {
   const row = document.createElement('tr')
-  row.className = LINE_BG[type]
-  row.insertCell().className = `pl-2 pr-1 text-right select-none w-[1%] whitespace-nowrap ${LINE_GUTTER[type]} opacity-50 text-[10px]`
-  row.insertCell().className = `px-1 text-right select-none w-[1%] whitespace-nowrap ${LINE_GUTTER[type]} opacity-50 text-[10px]`
+  row.className = `${LINE_BG[type]} ${LINE_GUTTER[type]}`
+  row.insertCell().className = 'pl-2 pr-1 text-right select-none w-[1%] whitespace-nowrap diff-line-number text-[10px]'
+  row.insertCell().className = 'px-1 text-right select-none w-[1%] whitespace-nowrap diff-line-number text-[10px]'
   const marker = row.insertCell()
-  marker.className = `px-0.5 select-none w-[1%] ${LINE_GUTTER[type]}`
+  marker.className = 'px-0.5 select-none w-[1%]'
   marker.textContent = LINE_PREFIX[type]
   row.insertCell().className = 'px-1 whitespace-pre text-[#e6edf3]'
   return row
@@ -964,7 +964,6 @@ const DiffLines = React.memo(({ lines }: { lines: DiffHunk['lines'] }) => {
         // their original nodes, including when the same diff is fetched again.
         if (row.className !== template.className) {
           row.className = template.className
-          for (let col = 0; col < 3; col++) row.cells[col].className = template.cells[col].className
           setCellText(row.cells[2], LINE_PREFIX[line.type])
         }
       } else {

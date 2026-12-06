@@ -25,15 +25,16 @@ export const stripLinePrefixes = (text: string): string => {
     const stripped = line.replace(DECORATION_RE, (match, indent: string) => indent + ' '.repeat(match.length - indent.length))
     return { prompt: false, text: stripped.replace(/\s+$/, '') }
   })
-  const indents = lines
-    .filter(line => !line.prompt && line.text.trim() !== '')
-    .map(line => line.text.length - line.text.trimStart().length)
-  const dedent = indents.length > 0 ? Math.min(...indents) : 0
+  let dedent = Infinity
+  for (const line of lines) {
+    if (!line.prompt && line.text) dedent = Math.min(dedent, line.text.length - line.text.trimStart().length)
+  }
   return lines.map(line => (line.prompt ? line.text : line.text.slice(dedent))).join('\n')
 }
 
 const fenceFor = (text: string): string => {
-  const longest = Math.max(2, ...Array.from(text.matchAll(/`+/g), match => match[0].length))
+  let longest = 2
+  for (const run of text.matchAll(/`+/g)) longest = Math.max(longest, run[0].length)
   return '`'.repeat(longest + 1)
 }
 
@@ -43,20 +44,21 @@ export const toMarkdownCode = (text: string, lang = ''): string => {
 }
 
 // Chinese text and full-width punctuation rejoin without a space; other text gets one.
-export const toOneLine = (text: string): string => text
-  .split(/\s*\n\s*/)
-  .filter(part => part !== '')
-  .reduce((joined, part) => {
-    if (!joined) return part
-    const left = joined[joined.length - 1]
-    const right = part[0]
-    const tight = (CJK_RE.test(left) && CJK_RE.test(right))
-      || CJK_PUNCTUATION_RE.test(left)
-      || CJK_PUNCTUATION_RE.test(right)
-    return joined + (tight ? '' : ' ') + part
-  }, '')
-  .replace(/[ \t]+/g, ' ')
-  .trim()
+export const toOneLine = (text: string): string => {
+  const parts: string[] = []
+  let previous = ''
+  for (const line of text.split('\n')) {
+    const part = line.trim()
+    if (!part) continue
+    const first = part[0]
+    const tight = (CJK_RE.test(previous) && CJK_RE.test(first))
+      || CJK_PUNCTUATION_RE.test(previous) || CJK_PUNCTUATION_RE.test(first)
+    if (previous && !tight) parts.push(' ')
+    parts.push(part)
+    previous = part[part.length - 1]
+  }
+  return parts.join('').replace(/[ \t]+/g, ' ')
+}
 
 export const formatTerminalText = (lines: string[], format: CopyFormat): string => {
   const raw = lines.join('\n')
@@ -110,7 +112,12 @@ export const formatBlocks = (blocks: TranscriptBlock[], format: CopyFormat): str
   }
 }
 
-export const countLines = (text: string): number => (text === '' ? 0 : text.split('\n').length)
+export const countLines = (text: string): number => {
+  if (!text) return 0
+  let count = 1
+  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) count++
+  return count
+}
 
 export const quoteForInput = (text: string): string =>
   `${text.split('\n').map(line => (line ? `> ${line}` : '>')).join('\n')}\n\n`

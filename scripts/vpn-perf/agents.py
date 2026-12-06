@@ -1,5 +1,6 @@
 """Exercise real agent TUIs against deterministic replies on loopback."""
 
+import argparse
 import http.server
 import json
 import os
@@ -9,9 +10,12 @@ import subprocess
 import threading
 import time
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--transcript", action="store_true", help="measure transcript reads in the Claude fixture")
+options = parser.parse_args()
 root = pathlib.Path(os.environ["VPN_RESULTS"])
 home = pathlib.Path.home()
-fixture = os.environ["VPN_FIXTURE"]
+fixture = str(pathlib.Path(os.environ["VPN_FIXTURE"]).resolve())
 os.chdir(fixture)
 assert os.environ["HC_SOCKET"] == "/tmp/vpn-core.sock"
 requests = []
@@ -217,6 +221,11 @@ commands = {
 }
 results = {}
 for kind, cmd in commands.items():
+    if options.transcript:
+        if kind != "claude":
+            continue
+        # Keep the TUI as the foreground process for PID-based session discovery.
+        cmd = "exec " + cmd
     start = len(requests)
     pane = hc("run", "--bg", cmd)["address"]
     for _ in range(35):
@@ -226,6 +235,10 @@ for kind, cmd in commands.items():
             break
         if hc("get", pane)["state"] != "live":
             break
+        if options.transcript and "❯ No, exit" in text and "Yes, I trust this folder" in text:
+            hc("keys", pane, "down")
+            hc("keys", pane, "enter")
+            continue
         if any(
             s in text
             for s in [
@@ -246,16 +259,22 @@ for kind, cmd in commands.items():
     }
     if results[kind]["marker"]:
         register(pane, kind)
-        url = f"http://127.0.0.1:7702/?mux=herdr&pane={pane}"
-        subprocess.run(
-            [
-                "node",
-                str(pathlib.Path(__file__).with_name("agent-view.cjs")),
-                url,
-                str(root / (kind + "-view.json")),
-            ],
-            check=True,
-        )
+        if options.transcript:
+            subprocess.run(
+                ["python3", str(pathlib.Path(__file__).with_name("transcript-read.py")), pane],
+                check=True,
+            )
+        else:
+            url = f"http://127.0.0.1:7702/?mux=herdr&pane={pane}"
+            subprocess.run(
+                [
+                    "node",
+                    str(pathlib.Path(__file__).with_name("agent-view.cjs")),
+                    url,
+                    str(root / (kind + "-view.json")),
+                ],
+                check=True,
+            )
     if results[kind]["marker"] and os.environ.get("VPN_HISTORY_PROBE"):
         with (root / (kind + "-history.json")).open("w") as output:
             subprocess.run(
