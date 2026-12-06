@@ -905,6 +905,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "zlib-rs",
 ]
 
 [[package]]

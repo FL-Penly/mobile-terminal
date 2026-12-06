@@ -7,6 +7,7 @@ edition = "2021"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 flate2 = "1.1.11"
+zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
 memchr = "2"
 getrandom = "0.3"
 tempfile = "3"

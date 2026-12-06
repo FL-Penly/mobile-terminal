@@ -1,11 +1,8 @@
 use bytes::Bytes;
-use flate2::{write::DeflateEncoder, Compression};
 use serde_json::json;
+use zlib_rs::{Deflate, DeflateConfig, DeflateFlush};
 
-use std::{
-    io::Write,
-    time::Duration,
-};
+use std::{io, time::Duration};
 
 // ═══════════════════════════════════════════════════════════════════════════
 // NEGOTIATED TERMINAL LINK
@@ -95,13 +92,20 @@ pub fn pong_frame(id: u64) -> Bytes {
 // ─── Streaming output encoder ──────────────────────────────────────────────
 
 pub struct OutputEncoder {
-    compressor: Option<DeflateEncoder<Vec<u8>>>,
+    compressor: Option<Deflate>,
 }
 
 impl OutputEncoder {
     pub fn new(deflate: bool) -> Self {
         Self {
-            compressor: deflate.then(|| DeflateEncoder::new(Vec::new(), Compression::default())),
+            compressor: deflate.then(|| {
+                Deflate::new_with_config(DeflateConfig {
+                    // Raw deflate with the full 32 KiB history and smaller per-link buffers.
+                    window_bits: -15,
+                    mem_level: 6,
+                    ..DeflateConfig::default()
+                })
+            }),
         }
     }
 
@@ -117,21 +121,50 @@ impl OutputEncoder {
         self.encode_frame(payload, OUTPUT_PREFIX, DEFLATE_OUTPUT_PREFIX)
     }
 
-    pub fn encode_frame(&mut self, payload: &[u8], raw: u8, deflated: u8) -> std::io::Result<Bytes> {
+    pub fn encode_frame(
+        &mut self,
+        payload: &[u8],
+        raw: u8,
+        deflated: u8,
+    ) -> std::io::Result<Bytes> {
         // A sync flush alone costs more than a single keystroke echo. Bypass
         // the stream for tiny frames so both dictionaries remain in sync.
         if payload.len() > 4 {
             if let Some(compressor) = &mut self.compressor {
-                compressor.get_mut().push(deflated);
-                compressor.write_all(payload)?;
-                compressor.flush()?;
-                return Ok(std::mem::take(compressor.get_mut()).into());
+                return deflate_frame(compressor, payload, deflated).map(Bytes::from);
             }
         }
         let mut frame = Vec::with_capacity(payload.len() + 1);
         frame.push(raw);
         frame.extend_from_slice(payload);
         Ok(frame.into())
+    }
+}
+
+fn deflate_frame(stream: &mut Deflate, mut input: &[u8], prefix: u8) -> io::Result<Vec<u8>> {
+    // SyncFlush needs spare output space even after it consumes the last input
+    // byte. Repeat it when the buffer fills so every frame decodes on arrival.
+    let mut chunk_len = (input.len().min(8192) + 64).max(128);
+    let mut frame = vec![prefix];
+    loop {
+        let offset = frame.len();
+        frame.resize(offset + chunk_len, 0);
+        let before_in = stream.total_in();
+        let before_out = stream.total_out();
+        stream
+            .compress(input, &mut frame[offset..], DeflateFlush::SyncFlush)
+            .map_err(|error| io::Error::other(error.as_str()))?;
+        let consumed = (stream.total_in() - before_in) as usize;
+        let written = (stream.total_out() - before_out) as usize;
+        frame.truncate(offset + written);
+        input = &input[consumed..];
+        if input.is_empty() && written < chunk_len {
+            return Ok(frame);
+        }
+        if consumed == 0 && written == 0 {
+            return Err(io::Error::other("terminal compression made no progress"));
+        }
+        chunk_len = (chunk_len * 2).min(64 * 1024);
     }
 }
 
