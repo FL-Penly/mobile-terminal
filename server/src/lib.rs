@@ -44,7 +44,7 @@ mod attach_cache;
 mod config_gzip;
 mod goal_dictionary;
 mod herdr;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod pty_cwd;
 mod pty_io;
 mod pty_startup;
@@ -85,7 +85,7 @@ struct Cli {
 pub struct AppState {
     shell: String,
     pty_startup: pty_startup::Startup,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pty_processes: pty_cwd::Processes,
     static_dir: PathBuf,
     client_tty: Arc<Mutex<Option<String>>>,
@@ -107,7 +107,7 @@ impl AppState {
         Self {
             shell: shell.into(),
             pty_startup: pty_startup::Startup::default(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             pty_processes: pty_cwd::Processes::default(),
             static_dir,
             client_tty: Arc::new(Mutex::new(None)),
@@ -1042,11 +1042,11 @@ async fn handle_terminal(
         master: Box<dyn portable_pty::MasterPty + Send>,
         wrapper_pid: Option<u32>,
         restore_exists: Option<bool>,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         process: Option<pty_cwd::Registration>,
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let processes = state.pty_processes.clone();
     let pty_result = tokio::task::spawn_blocking(move || -> Result<PtyHandles, String> {
         let pty_system = native_pty_system();
@@ -1067,13 +1067,16 @@ async fn handle_terminal(
         let restore = restore_session.as_deref().filter(|name| !name.is_empty())
             .map(TmuxRestore::lookup).unwrap_or(TmuxRestore::Probe);
         let batch_settings = tmux_snapshot.lock().is_ok_and(|snapshot| snapshot.data.batch_settings);
+        let tty = pty_startup::slave_name(&reader);
         let mut cmd = startup
-            .command(&shell, &reader, &tty_file_path(), &cwd_file_path(), &restore, batch_settings)
+            .command(&shell, &tty, &tty_file_path(), &cwd_file_path(), &restore, batch_settings)
             .map_err(|e| format!("Could not prepare shell: {e}"))?;
         cmd.env("TERM", "xterm-256color");
         cmd.env_remove("TMUX");
         cmd.env_remove("TMUX_PANE");
 
+        #[cfg(target_os = "macos")]
+        let hint = startup.prepare_cwd_hint(&mut cmd);
         let child = pair
             .slave
             .spawn_command(cmd)
@@ -1092,6 +1095,8 @@ async fn handle_terminal(
             restore_exists: restore.exists(),
             #[cfg(target_os = "linux")]
             process: wrapper_pid.and_then(|pid| processes.register(pid)),
+            #[cfg(target_os = "macos")]
+            process: wrapper_pid.and_then(|pid| processes.register(pid, tty, hint)),
         })
     })
     .await;
@@ -1365,10 +1370,10 @@ async fn handle_terminal(
         }
     }
 
-    #[cfg(target_os = "linux")]
-    drop(pty.process);
     if let Some(pid) = wrapper_pid {
         let detached = tokio::task::spawn_blocking(move || {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            drop(pty.process);
             let owned = find_owned_tmux_clients(pid);
             for tty in &owned {
                 if let Err(e) = run_cmd("tmux", &["detach-client", "-t", tty]) {
@@ -1577,10 +1582,12 @@ fn get_client_tty_from_file() -> Option<String> {
 
 async fn api_cwd(
     axum::extract::State(state): axum::extract::State<AppState>,
+    Query(query): Query<TmuxQuery>,
 ) -> Json<serde_json::Value> {
     let (cwd, is_git) = tokio::task::spawn_blocking(move || {
-        let tty = get_client_tty_from_state(&state);
-        let cwd = get_cwd(&state, tty.as_deref(), false);
+        let explicit_tty = query.client_tty.is_some();
+        let tty = get_effective_client_tty(&state, query.client_tty);
+        let cwd = get_cwd(&state, tty.as_deref(), explicit_tty);
         let is_git = is_git_repo(&cwd);
         (cwd, is_git)
     })
@@ -1722,6 +1729,12 @@ fn get_cwd(state: &AppState, client_tty: Option<&str>, explicit_tty: bool) -> St
 }
 
 fn shell_cwd(_state: &AppState, _client_tty: Option<&str>, _explicit_tty: bool) -> String {
+    #[cfg(target_os = "macos")]
+    if _explicit_tty {
+        if let Some(cwd) = _state.pty_processes.cwd(_client_tty, true) {
+            return cwd;
+        }
+    }
     let saved = std::fs::read_to_string(cwd_file_path()).ok();
     let saved = saved.as_deref().map(|raw| raw.strip_suffix('\n').unwrap_or(raw))
         .filter(|path| !path.trim().is_empty());
@@ -1762,7 +1775,7 @@ struct TmuxClientPane {
 }
 
 fn tmux_client_pane(tty: &str) -> Option<TmuxClientPane> {
-    let output = tmux_client_fields(tty, "#{client_tty} #{alternate_on} #{client_session}:#{pane_current_path}!")?;
+    let output = tmux_client_fields(tty, "#{client_tty} #{alternate_on} #{q:client_session}|=#{q:pane_current_path}|%")?;
     parse_tmux_client_pane(tty, &output)
 }
 
@@ -1778,17 +1791,16 @@ fn tmux_client_fields(tty: &str, fields: &str) -> Option<String> {
 
 fn parse_tmux_client_pane(tty: &str, output: &str) -> Option<TmuxClientPane> {
     // Unmatched clients emit blank lines. The sentinel preserves trailing newlines in a path.
-    let row = output.trim_matches('\n').strip_suffix('!')?;
+    let row = output.trim_matches('\n').strip_suffix(tmux_discovery::ROW_SUFFIX)?;
     let (client, rest) = row.split_once(' ')?;
     let (alternate, rest) = rest.split_once(' ')?;
-    // tmux reserves ':' in session names. A path may contain it or a newline.
-    let (session, cwd) = rest.split_once(':')?;
+    let (session, cwd) = rest.split_once(tmux_discovery::FIELD_SEPARATOR)?;
     if client != tty || session.is_empty() {
         return None;
     }
     Some(TmuxClientPane {
-        session: session.to_owned(),
-        cwd: (!cwd.is_empty()).then(|| cwd.to_owned()),
+        session: tmux_discovery::unquote(session)?.into_owned(),
+        cwd: if cwd.is_empty() { None } else { Some(tmux_discovery::unquote(cwd)?.into_owned()) },
         alternate: alternate == "1",
     })
 }
@@ -3598,26 +3610,28 @@ fn herdr_operation_error(code: &str, error: String) -> Response {
 fn get_current_tmux_session(client_tty: Option<&str>) -> Option<String> {
     let tty = client_tty?;
 
-    let output = run_cmd(
-        "tmux",
-        &["list-clients", "-F", "#{client_tty} #{client_session}"],
-    )
-    .ok()?;
-
-    output.lines().filter_map(|line| line.split_once(' '))
-        .find_map(|(client, session)| (client == tty).then(|| session.to_owned()))
+    let output = run_cmd("tmux", &["list-clients", "-F", "#{client_tty} #{q:client_session}|%"]).ok()?;
+    output.split_terminator(tmux_discovery::ROW_SEPARATOR)
+        .filter_map(|row| row.split_once(' '))
+        .find(|(client, _)| *client == tty)
+        .and_then(|(_, session)| tmux_discovery::unquote(session))
+        .map(|name| name.into_owned())
 }
 
 // tmux target syntax also accepts prefixes, patterns and numeric IDs. UI
 // choices are literal names, including names that happen to look like IDs.
-fn tmux_session_record(line: &str) -> Option<(&str, &str)> {
+const SESSION_ID_NAME_FORMAT: &str = "#{session_id} #{q:session_name}|%";
+
+fn tmux_session_record(line: &str) -> Option<(&str, std::borrow::Cow<'_, str>)> {
     let (id, name) = line.split_once(' ')?;
     let digits = id.strip_prefix('$')?;
-    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some((id, name))
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    Some((id, tmux_discovery::unquote(name)?))
 }
 
 fn tmux_session_id<'a>(listing: &'a str, name: &str) -> Option<&'a str> {
-    listing.lines().filter_map(tmux_session_record)
+    listing.strip_suffix(tmux_discovery::ROW_SEPARATOR)?
+        .split(tmux_discovery::ROW_SEPARATOR).filter_map(tmux_session_record)
         .find_map(|(id, actual)| (actual == name).then_some(id))
 }
 
@@ -3630,7 +3644,7 @@ enum TmuxRestore {
 
 impl TmuxRestore {
     fn lookup(name: &str) -> Self {
-        Self::from_listing(name, run_cmd("tmux", &["list-sessions", "-F", "#{session_id} #{session_name}"]))
+        Self::from_listing(name, run_cmd("tmux", &["list-sessions", "-F", SESSION_ID_NAME_FORMAT]))
     }
 
     fn from_listing(name: &str, result: Result<String, String>) -> Self {
@@ -3638,7 +3652,9 @@ impl TmuxRestore {
             Ok(list) => match tmux_session_id(&list, name) {
                 Some(id) => Self::Session(id.to_owned()),
                 None if list.is_empty() => Self::NoServer,
-                None if list.lines().all(|line| tmux_session_record(line).is_some()) => Self::Default,
+                None if list.ends_with(tmux_discovery::ROW_SEPARATOR)
+                    && list.split_terminator(tmux_discovery::ROW_SEPARATOR)
+                        .all(|row| tmux_session_record(row).is_some()) => Self::Default,
                 None => Self::Probe,
             },
             Err(error) if error.starts_with("no server running on ")
@@ -3776,15 +3792,15 @@ async fn api_tmux_switch(
         // Resolve both client and session in one tmux call. Switching by ID
         // ensures a deletion cannot redirect a stale UI choice to a prefix match.
         let listing = run_cmd("tmux", &[
-            "list-clients", "-F", "client #{client_tty}", ";",
-            "list-sessions", "-F", "#{session_id} #{session_name}",
+            "list-clients", "-F", "client #{client_tty}|%", ";",
+            "list-sessions", "-F", SESSION_ID_NAME_FORMAT,
         ]).map_err(failed)?;
-        if !listing.lines().any(|line| line.strip_prefix("client ") == Some(&client_tty)) {
+        if !listing.split_terminator(tmux_discovery::ROW_SEPARATOR).any(|line| line.strip_prefix("client ") == Some(&client_tty)) {
             return Err(failed(format!("Client {client_tty} not attached to tmux")));
         }
         let id = tmux_session_id(&listing, &session).ok_or_else(gone)?;
         if let Err(error) = run_cmd("tmux", &["switch-client", "-c", &client_tty, "-t", id]) {
-            let after = run_cmd("tmux", &["list-sessions", "-F", "#{session_id} #{session_name}"]);
+            let after = run_cmd("tmux", &["list-sessions", "-F", SESSION_ID_NAME_FORMAT]);
             if after.is_ok_and(|list| tmux_session_id(&list, &session) != Some(id)) {
                 return Err(gone());
             }
@@ -7324,14 +7340,17 @@ mod tests {
     #[test]
     fn tmux_client_sample_binds_session_mode_and_exact_directory_to_one_tty() {
         let tty = "/dev/pts/12";
-        let sample = "\n/dev/pts/12 1  session $0 :/tmp/项目: one \n!\n\n";
+        let sample = "\n/dev/pts/12 1  session $0 |=/tmp/项目: one \n|%\n\n";
         let pane = parse_tmux_client_pane(tty, sample).unwrap();
         assert_eq!(pane.session, " session $0 ");
         assert_eq!(pane.cwd.as_deref(), Some("/tmp/项目: one \n"));
         assert!(pane.alternate);
         assert!(parse_tmux_client_pane("/dev/pts/1", sample).is_none());
         assert!(parse_tmux_client_pane(tty, "  :\n").is_none());
-        let unavailable = parse_tmux_client_pane(tty, "/dev/pts/12 0 active:!\n").unwrap();
+        let controls = parse_tmux_client_pane(tty, "/dev/pts/12 0 line\nbreak|=/a\\r\\\\r\\|\\%\n|%\n").unwrap();
+        assert_eq!(controls.session, "line\nbreak");
+        assert_eq!(controls.cwd.as_deref(), Some("/a\r\\r|%\n"));
+        let unavailable = parse_tmux_client_pane(tty, "/dev/pts/12 0 active|=|%\n").unwrap();
         assert_eq!(unavailable.cwd, None);
         assert!(!unavailable.alternate);
     }
@@ -7356,7 +7375,8 @@ mod tests {
 
     #[test]
     fn resolve_tmux_selection_by_literal_full_name() {
-        let listing = "client /dev/pts/1\n$0 default\n$1 $0\n$2 similar-name\n$3  unicode 测试 \n";
+        let listing = "client /dev/pts/1|%\n$0 default|%\n$1 $0|%\n$2 similar-name|%\n$3  unicode 测试 |%\n$4 line\nbreak|%\n";
+        assert_eq!(tmux_session_id(listing, "line\nbreak"), Some("$4"));
         assert_eq!(tmux_session_id(listing, "$0"), Some("$1"));
         assert_eq!(tmux_session_id(listing, " unicode 测试 "), Some("$3"));
         for gone in ["similar", "similar*", "default:0", "/dev/pts/1"] {
@@ -7366,7 +7386,7 @@ mod tests {
 
     #[test]
     fn restore_reports_only_authoritative_live_results() {
-        let listing = "$0 default\n$1 $0\n";
+        let listing = "$0 default|%\n$1 $0|%\n";
         let found = TmuxRestore::from_listing("$0", Ok(listing.into()));
         assert_eq!((found.exists(), found.wrapper_arg()), (Some(true), "$1"));
         for name in ["def", "def*", "default:0.1"] {
@@ -7383,6 +7403,7 @@ mod tests {
         }
         for result in [
             Ok("unrecognized-output\n".into()),
+            Ok("$0 saved".into()),
             Err("error connecting to /tmp/tmux-100/test (Permission denied)".into()),
             Err("Resource temporarily unavailable (os error 35)".into()),
             Err("No such file or directory (os error 2)".into()),

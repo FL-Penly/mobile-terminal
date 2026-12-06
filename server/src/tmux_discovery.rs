@@ -1,12 +1,16 @@
 use serde::Serialize;
 use std::{
+    borrow::Cow,
     collections::HashMap,
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const FIELD_SEPARATOR: &str = "::RUST_TERMINAL_TMUX::";
+// q quotes both bytes of each separator, so neither marker can occur in a value.
+pub(super) const FIELD_SEPARATOR: &str = "|=";
+pub(super) const ROW_SUFFIX: &str = "|%";
+pub(super) const ROW_SEPARATOR: &str = "|%\n";
 const GIT_CACHE_TTL: Duration = Duration::from_secs(60);
 const GIT_CACHE_CAPACITY: usize = 1024;
 
@@ -92,22 +96,41 @@ impl GitRootCache {
                 last_used: now,
             },
         );
-        self.evict_oldest();
         root
     }
 
-    fn evict_oldest(&mut self) {
-        while self.entries.len() > GIT_CACHE_CAPACITY {
-            let oldest = self
-                .entries
+    fn finish_scan(&mut self, now: Instant) {
+        let excess = self.entries.len().saturating_sub(GIT_CACHE_CAPACITY);
+        if excess == 0 {
+            return;
+        }
+        // Every entry touched in this scan belongs to the live working set.
+        // Keep it even when there are more active directories than idle slots.
+        let mut idle: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|(_, e)| e.last_used != now)
+            .map(|(path, e)| (e.last_used, path))
+            .collect();
+        if idle.is_empty() {
+            return;
+        }
+        if idle.len() <= excess {
+            self.entries.retain(|_, entry| entry.last_used == now);
+        } else {
+            idle.select_nth_unstable_by_key(excess, |(t, _)| *t);
+            let victims: Vec<_> = idle[..excess]
                 .iter()
-                .min_by_key(|(_, entry)| entry.last_used)
-                .map(|(key, _)| key.clone());
-            if let Some(key) = oldest {
+                .map(|(_, path)| (*path).clone())
+                .collect();
+            for key in victims {
                 self.entries.remove(&key);
-            } else {
-                break;
             }
+        }
+        // A large transient fleet need not leave a permanently large hash table.
+        let keep = self.entries.len().max(GIT_CACHE_CAPACITY);
+        if self.entries.capacity() > keep.saturating_mul(4) {
+            self.entries.shrink_to(keep);
         }
     }
 }
@@ -122,12 +145,14 @@ fn scan_with_socket(
     socket: Option<&str>,
 ) -> Result<DiscoverySnapshot, String> {
     let format = format!(
-        "#{{version}} #{{session_name}}{s}#{{window_active}}{s}#{{pane_active}}{s}#{{pane_current_path}}{s}#{{pane_current_command}}{s}#{{session_windows}}{s}#{{session_attached}}{s}#{{session_activity}}",
+        "#{{version}}{s}#{{q:session_name}}{s}#{{window_active}}{s}#{{pane_active}}{s}#{{q:pane_current_path}}{s}#{{q:pane_current_command}}{s}#{{session_windows}}{s}#{{session_attached}}{s}#{{session_activity}}{ROW_SUFFIX}",
         s = FIELD_SEPARATOR
     );
     // Session formats resolve pane fields against each session's current window
     // and active pane, including when linked sessions select different windows.
-    let output = tmux_output(socket, &["list-sessions", "-F", &format])?;
+    let output = tmux_output(socket, &["list-sessions", "-F", &format]).inspect_err(|_| {
+        cache.finish_scan(Instant::now());
+    })?;
     Ok(build_snapshot(
         &output,
         cache,
@@ -162,31 +187,70 @@ fn resolve_git_root(path: &str) -> Option<String> {
     if !output.status.success() {
         return None;
     }
-    let root = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let root = String::from_utf8_lossy(output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout));
     if root.is_empty() {
         return None;
     }
     Some(
-        std::fs::canonicalize(&root)
-            .unwrap_or_else(|_| PathBuf::from(&root))
+        std::fs::canonicalize(root.as_ref())
+            .unwrap_or_else(|_| PathBuf::from(root.as_ref()))
             .to_string_lossy()
             .to_string(),
     )
 }
 
+// tmux q quotes shell punctuation and every original backslash. Newer tmux
+// frontends also vis-encode some control bytes *after* format expansion.
+pub(super) fn unquote(value: &str) -> Option<Cow<'_, str>> {
+    if !value.as_bytes().contains(&b'\\') {
+        return Some(Cow::Borrowed(value));
+    }
+    let mut bytes = value.bytes();
+    let mut out = Vec::with_capacity(value.len());
+    while let Some(byte) = bytes.next() {
+        if byte != b'\\' {
+            out.push(byte);
+            continue;
+        }
+        let next = bytes.next()?;
+        out.push(match next {
+            b'a' => 7,
+            b'b' => 8,
+            b't' => 9,
+            b'n' => 10,
+            b'v' => 11,
+            b'f' => 12,
+            b'r' => 13,
+            b'0'..=b'3' => {
+                let b = bytes.next()?.checked_sub(b'0')?;
+                let c = bytes.next()?.checked_sub(b'0')?;
+                if b > 7 || c > 7 {
+                    return None;
+                }
+                ((next - b'0') << 6) | (b << 3) | c
+            }
+            other => other,
+        });
+    }
+    Some(Cow::Owned(
+        String::from_utf8(out)
+            .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()),
+    ))
+}
+
 fn parse_active_panes(output: &str) -> Vec<ActivePane> {
     output
-        .lines()
+        .split_terminator(ROW_SEPARATOR)
         .filter_map(|line| {
-            let (_, row) = line.split_once(' ')?;
+            let (_, row) = line.split_once(FIELD_SEPARATOR)?;
             let fields: Vec<&str> = row.split(FIELD_SEPARATOR).collect();
             if fields.len() != 8 || fields[1] != "1" || fields[2] != "1" || fields[3].is_empty() {
                 return None;
             }
             Some(ActivePane {
-                name: fields[0].to_string(),
-                path: fields[3].to_string(),
-                command: fields[4].to_string(),
+                name: unquote(fields[0])?.into_owned(),
+                path: unquote(fields[3])?.into_owned(),
+                command: unquote(fields[4])?.into_owned(),
                 windows: fields[5].parse().ok()?,
                 attached: fields[6].parse::<u32>().ok()? > 0,
                 last_activity: fields[7].parse().ok()?,
@@ -207,9 +271,7 @@ where
     // The server version is the same for every row. Unknown servers keep
     // the original startup sequence until a later scan identifies them.
     let batch_settings = output
-        .lines()
-        .next()
-        .and_then(|line| line.split_once(' '))
+        .split_once(FIELD_SEPARATOR)
         .and_then(|(version, _)| version.strip_prefix("3."))
         .and_then(|minor| minor.split(|c: char| !c.is_ascii_digit()).next())
         .and_then(|minor| minor.parse::<u32>().ok())
@@ -254,6 +316,7 @@ where
         }
     }
 
+    cache.finish_scan(now);
     sessions.sort_by(|a, b| a.name.cmp(&b.name));
     other_sessions.sort_by(|a, b| a.name.cmp(&b.name));
     let mut project_groups: Vec<ProjectGroup> = groups
@@ -293,7 +356,10 @@ mod tests {
     use tempfile::TempDir;
 
     fn row(fields: [&str; 8]) -> String {
-        format!("3.5a {}", fields.join(FIELD_SEPARATOR))
+        format!(
+            "3.5a{FIELD_SEPARATOR}{}{ROW_SEPARATOR}",
+            fields.join(FIELD_SEPARATOR)
+        )
     }
 
     #[test]
@@ -307,7 +373,8 @@ mod tests {
             ("unknown", false),
             ("", false),
         ] {
-            let row = format!("{version} {}", ["session", "1", "1", "/tmp", "bash", "1", "0", "1"].join(FIELD_SEPARATOR));
+            let row = row(["session", "1", "1", "/tmp", "bash", "1", "0", "1"])
+                .replacen("3.5a", version, 1);
             let snapshot =
                 build_snapshot(&row, &mut GitRootCache::default(), Instant::now(), |_| None);
             assert_eq!(snapshot.batch_settings, expected, "{version}");
@@ -323,7 +390,7 @@ mod tests {
             row(["会话 one", "1", "1", "/tmp/a b", "codex", "2", "1", "11"]),
             "malformed".to_string(),
         ]
-        .join("\n");
+        .concat();
         let panes = parse_active_panes(&output);
         assert_eq!(panes.len(), 1);
         assert_eq!(panes[0].name, "会话 one");
@@ -338,7 +405,7 @@ mod tests {
             row(["bad", "1", "1", "/tmp", "zsh", "x", "0", "1"]),
             row(["good", "1", "1", "/tmp", "zsh", "1", "0", "1"]),
         ]
-        .join("\n");
+        .concat();
         assert_eq!(parse_active_panes(&output).len(), 1);
     }
 
@@ -350,7 +417,7 @@ mod tests {
             row(["c", "1", "1", "/other/one", "vim", "1", "0", "3"]),
             row(["d", "1", "1", "/tmp", "bash", "1", "0", "4"]),
         ]
-        .join("\n");
+        .concat();
         let mut cache = GitRootCache::default();
         let snapshot = build_snapshot(&output, &mut cache, Instant::now(), |path| {
             if path.starts_with("/work/one") {
@@ -435,8 +502,51 @@ mod tests {
             let path = format!("/repo/{index}");
             cache.resolve_with(&path, now + Duration::from_millis(index as u64), |_| None);
         }
+        cache.finish_scan(now + Duration::from_millis(GIT_CACHE_CAPACITY as u64));
         assert_eq!(cache.entries.len(), GIT_CACHE_CAPACITY);
         assert!(!cache.entries.contains_key("/repo/0"));
+    }
+
+    #[test]
+    fn scan_retains_large_live_working_set_and_releases_idle_entries() {
+        let mut cache = GitRootCache::default();
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1);
+        let limit = GIT_CACHE_CAPACITY + 8;
+        for i in 0..limit {
+            cache.resolve_with(&i.to_string(), now, |_| None);
+        }
+        cache.finish_scan(now);
+        for i in 0..limit {
+            cache.resolve_with(&i.to_string(), later, |_| panic!("evicted live path"));
+        }
+        cache.finish_scan(later);
+        let next = later + Duration::from_secs(1);
+        cache.resolve_with("0", next, |_| panic!("evicted live path"));
+        cache.finish_scan(next);
+        assert_eq!(cache.entries.len(), GIT_CACHE_CAPACITY);
+        assert!(cache.entries.contains_key("0"));
+    }
+
+    #[test]
+    fn parses_quoted_spaces_backslashes_newlines_and_tmux_control_escapes() {
+        let first = row([r"a\|\=", "1", "1", "a\n|b\\\\r", "cmd", "2", "0", "1"]);
+        let second = row([
+            "name",
+            "1",
+            "1",
+            r"/a\r\037\ space",
+            r"cmd\|\%",
+            "1",
+            "1",
+            "2",
+        ]);
+        let panes = parse_active_panes(&(first + &second));
+        assert_eq!(panes.len(), 2);
+        assert_eq!(panes[0].name, "a|=");
+        assert_eq!(panes[0].path, "a\n|b\\r");
+        assert_eq!(panes[1].path, "/a\r\x1f space");
+        assert_eq!(panes[1].command, "cmd|%");
     }
 
     struct IsolatedTmux {
@@ -629,7 +739,7 @@ mod tests {
         let nested = repo.join("vendor/nested");
         std::fs::create_dir_all(&nested).unwrap();
         run_git(&["init", nested.to_string_lossy().as_ref()]);
-        let worktree = temp.path().join("worktree");
+        let worktree = temp.path().join("worktree ends in whitespace \n");
         run_git(&[
             "-C",
             repo.to_string_lossy().as_ref(),

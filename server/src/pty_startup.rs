@@ -81,8 +81,20 @@ impl Startup {
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()?;
         let cwd = cwd_file.replace('\'', "'\\''");
+        // The shared prompt hook remains visible to legacy callers. macOS also
+        // keeps this shell's logical symlink spelling once per directory change.
+        #[cfg(target_os = "macos")]
+        let own_cwd = r#"if [ -n "${__ttyd_pwd_file:-}" ] && [ "$PWD" != "${__ttyd_last_pwd:-}" ]; then
+    printf '%s\n' "$PWD" 2>/dev/null > "$__ttyd_pwd_file" && __ttyd_last_pwd=$PWD
+fi"#;
+        #[cfg(not(target_os = "macos"))]
+        let own_cwd = "";
+        #[cfg(target_os = "macos")]
+        let hint_init = "if [ -n \"${__RT_PTY_CWD:-}\" ]; then __ttyd_pwd_file=$__RT_PTY_CWD; unset __RT_PTY_CWD; fi\n";
+        #[cfg(not(target_os = "macos"))]
+        let hint_init = "";
         let hook = format!(
-            "{TMUX_FUNCTION}__ttyd_cwd_hook() {{ printf '%s\\n' \"$PWD\" > '{cwd}' 2>/dev/null; }}\n"
+            "{TMUX_FUNCTION}{hint_init}__ttyd_cwd_hook() {{ printf '%s\\n' \"$PWD\" > '{cwd}' 2>/dev/null\n{own_cwd}\n}}\n"
         );
         if zsh {
             for file in [".zshenv", ".zprofile", ".zlogin", ".zlogout"] {
@@ -102,10 +114,22 @@ impl Startup {
         Ok(path)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn prepare_cwd_hint(&self, cmd: &mut CommandBuilder) -> Option<TempDir> {
+        cmd.env_remove("__RT_PTY_CWD");
+        let root = self.0.lock().ok()?.as_ref()?.path().to_owned();
+        let dir = tempfile::Builder::new()
+            .prefix("cwd-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(root).ok()?;
+        cmd.env("__RT_PTY_CWD", dir.path().join("cwd"));
+        Some(dir)
+    }
+
     pub(super) fn command(
         &self,
         shell: &str,
-        master: &fs::File,
+        tty: &str,
         tty_file: &str,
         cwd_file: &str,
         restore: &super::TmuxRestore,
@@ -128,7 +152,6 @@ impl Startup {
         } else {
             ("/bin/sh", format!("set --\nexec {shell}"))
         };
-        let tty = slave_name(master);
         let mut cmd = CommandBuilder::new(interpreter);
         cmd.arg("-c");
         cmd.arg(format!("{WRAPPER}{enter}"));
@@ -149,7 +172,7 @@ impl Startup {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn slave_name(master: &fs::File) -> String {
+pub(super) fn slave_name(master: &fs::File) -> String {
     use nix::libc;
     use std::{ffi::CStr, os::fd::AsRawFd};
 
@@ -176,7 +199,7 @@ fn slave_name(master: &fs::File) -> String {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn slave_name(_: &fs::File) -> String {
+pub(super) fn slave_name(_: &fs::File) -> String {
     String::new()
 }
 
@@ -185,6 +208,43 @@ mod tests {
     use super::*;
     use portable_pty::{native_pty_system, PtySize};
     use std::io::Read;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn logical_cwd_is_written_only_when_it_changes_and_shared_cwd_is_always_refreshed() {
+        for (shell, rc) in [("/bin/bash", ".bashrc"), ("/bin/zsh", ".zshrc")] {
+            let home = tempfile::tempdir().unwrap();
+            let shared = home.path().join("shared pwd");
+            let startup = Startup::default();
+            let root = startup.rc_directory(rc == ".zshrc", shared.to_str().unwrap(), home.path()).unwrap();
+            let mut command = CommandBuilder::new(shell);
+            let hint = startup.prepare_cwd_hint(&mut command).unwrap();
+            let script = r#"
+                . "$1"
+                __ttyd_cwd_hook
+                [ -z "${__RT_PTY_CWD:-}" ] && [ -s "$2" ] || exit 2
+                printf sentinel > "$2"
+                printf stale > "$3"
+                __ttyd_cwd_hook
+                [ "$(cat "$2")" = sentinel ] && [ "$(cat "$3")" = "$PWD" ] || exit 3
+                cd -- "$4" && __ttyd_cwd_hook
+            "#;
+            let alias = home.path().join("logical path'");
+            std::os::unix::fs::symlink(home.path(), &alias).unwrap();
+            let own = hint.path().join("cwd");
+            let status = std::process::Command::new(shell)
+                .args(["-c", script, "test"]).arg(root.join(rc)).arg(&own).arg(&shared).arg(&alias)
+                .current_dir(home.path()).env("HOME", home.path()).env_remove("ZDOTDIR")
+                .env_remove("BASH_ENV").env("__RT_PTY_CWD", &own)
+                .status().unwrap();
+            assert!(status.success());
+            assert_eq!(fs::read_to_string(own).unwrap(), format!("{}\n", alias.display()));
+            assert_eq!(fs::read_to_string(shared).unwrap(), format!("{}\n", alias.display()));
+            // A removed/unwritable temporary root disables the optional hint.
+            fs::remove_dir_all(&root).unwrap();
+            assert!(startup.prepare_cwd_hint(&mut command).is_none());
+        }
+    }
 
     #[test]
     fn tmux_settings_fall_back_only_before_applying_the_batch() {
@@ -272,7 +332,7 @@ esac
             fs::write(&log, "").unwrap();
             let restore = super::super::TmuxRestore::from_listing(
                 saved,
-                Ok("$5 $0\n$9 中文 space $(touch marker)\n".to_owned()),
+                Ok("$5 $0|%\n$9 中文 space $(touch marker)|%\n".to_owned()),
             );
             let output = std::process::Command::new("/bin/sh")
                 .args([
@@ -366,7 +426,7 @@ esac
             let mut launch = startup
                 .command(
                     shell,
-                    &master,
+                    &slave_name(&master),
                     tty_file.to_str().unwrap(),
                     cwd.to_str().unwrap(),
                     &super::super::TmuxRestore::Probe,

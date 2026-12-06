@@ -1,7 +1,11 @@
+#[cfg(target_os = "macos")]
+mod macos;
+
+#[cfg(target_os = "linux")]
 use nix::fcntl::readlinkat;
+#[cfg(target_os = "linux")]
+use std::{fs::File, os::fd::AsRawFd};
 use std::{
-    fs::File,
-    os::fd::AsRawFd,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -10,7 +14,10 @@ use std::{
 pub(super) struct Processes(Arc<Mutex<Vec<Arc<Process>>>>);
 
 struct Process {
+    #[cfg(target_os = "linux")]
     directory: File,
+    #[cfg(target_os = "macos")]
+    child: macos::ChildCwd,
     tty: Option<PathBuf>,
 }
 
@@ -32,39 +39,65 @@ impl Drop for Registration {
 impl Processes {
     // Only call for a child just created on the PTY slave. Holding the proc
     // directory open prevents a later reuse of its PID from redirecting reads.
+    #[cfg(target_os = "linux")]
     pub(super) fn register(&self, pid: u32) -> Option<Registration> {
         let directory = File::open(format!("/proc/{pid}")).ok()?;
         let tty = readlinkat(directory.as_raw_fd(), "fd/0")
             .ok()
             .map(PathBuf::from);
-        let registered = Arc::new(Process { directory, tty });
+        Some(self.insert(Process { directory, tty }))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn register(
+        &self,
+        pid: u32,
+        tty: String,
+        hint: Option<tempfile::TempDir>,
+    ) -> Option<Registration> {
+        Some(self.insert(macos::lookup(tty, pid, hint)?))
+    }
+
+    fn insert(&self, process: Process) -> Registration {
+        let registered = Arc::new(process);
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(registered.clone());
-        Some(Registration {
+        Registration {
             processes: self.clone(),
             registered,
-        })
+        }
     }
 
     pub(super) fn cwd(&self, tty: Option<&str>, explicit_tty: bool) -> Option<String> {
-        // Take references under the lock, then read procfs on the blocking worker.
-        let processes = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // Release the registry lock before querying the operating system.
         if let Some(tty) = tty {
-            let target = processes
+            let target = self
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
                 .iter()
-                .find(|p| p.tty.as_deref() == Some(tty.as_ref()));
+                .rev()
+                .find(|p| p.tty.as_deref() == Some(tty.as_ref()))
+                .cloned();
             let cwd = target.and_then(|p| p.cwd());
             if cwd.is_some() || explicit_tty {
                 return cwd;
             }
         }
+        let processes = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
         processes.iter().find_map(|p| p.cwd())
     }
 }
 
 impl Process {
+    #[cfg(target_os = "macos")]
+    fn cwd(&self) -> Option<String> {
+        self.child.cwd()
+    }
+
+    #[cfg(target_os = "linux")]
     fn cwd(&self) -> Option<String> {
         readlinkat(self.directory.as_raw_fd(), "cwd")
             .ok()
@@ -72,7 +105,7 @@ impl Process {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use portable_pty::{native_pty_system, Child, CommandBuilder, PtySize};

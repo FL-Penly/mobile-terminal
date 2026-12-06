@@ -1,0 +1,2412 @@
+{
+  "baseline": "9612fd9baf3effa8531fb7bd8458eb5e2a287f30",
+  "matrixBefore": "Integration with discovery and macOS cwd applied, before the additional tmux target-format fix.",
+  "releaseSha256": {
+    "linux": "f8dbed6dae83e8fb26c35a3ac734d29a577b3aca65ff234c97938cde2b7ba964",
+    "mac": "cd456be5a679bf2de70058e7c72dfb8a59db027255d77f4d9779347468124d22"
+  },
+  "scan": {
+    "darwin": [
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 1,
+        "phase": "cold",
+        "calls": 1,
+        "ms": 50.633,
+        "retained": 1
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 1,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 0.007,
+        "retained": 1
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 1,
+        "phase": "expired",
+        "calls": 1,
+        "ms": 22.104,
+        "retained": 1
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 1,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 0.004,
+        "retained": 1
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 1,
+        "phase": "cold",
+        "calls": 1,
+        "ms": 44.238,
+        "retained": 1
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 1,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 0.007,
+        "retained": 1
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 1,
+        "phase": "expired",
+        "calls": 1,
+        "ms": 25.444,
+        "retained": 1
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 1,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 0.005,
+        "retained": 1
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 10,
+        "phase": "cold",
+        "calls": 10,
+        "ms": 144.54,
+        "retained": 10
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 10,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 0.015,
+        "retained": 10
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 10,
+        "phase": "expired",
+        "calls": 10,
+        "ms": 118.672,
+        "retained": 10
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 10,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 0.015,
+        "retained": 10
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 10,
+        "phase": "cold",
+        "calls": 10,
+        "ms": 111.915,
+        "retained": 10
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 10,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 0.017,
+        "retained": 10
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 10,
+        "phase": "expired",
+        "calls": 10,
+        "ms": 115.002,
+        "retained": 10
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 10,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 0.016,
+        "retained": 10
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 100,
+        "phase": "cold",
+        "calls": 100,
+        "ms": 1162.654,
+        "retained": 100
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 100,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 0.062,
+        "retained": 100
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 100,
+        "phase": "expired",
+        "calls": 100,
+        "ms": 1105.385,
+        "retained": 100
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 100,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 0.056,
+        "retained": 100
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 100,
+        "phase": "cold",
+        "calls": 100,
+        "ms": 1119.646,
+        "retained": 100
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 100,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 0.065,
+        "retained": 100
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 100,
+        "phase": "expired",
+        "calls": 100,
+        "ms": 1095.259,
+        "retained": 100
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 100,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 0.068,
+        "retained": 100
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 1025,
+        "phase": "cold",
+        "calls": 1025,
+        "ms": 13860.841,
+        "retained": 1024
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 1025,
+        "phase": "warm",
+        "calls": 7,
+        "ms": 99.459,
+        "retained": 1024
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 1025,
+        "phase": "expired",
+        "calls": 1025,
+        "ms": 14731.389,
+        "retained": 1024
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 1025,
+        "phase": "rewarm",
+        "calls": 7,
+        "ms": 100.044,
+        "retained": 1024
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 1025,
+        "phase": "cold",
+        "calls": 1025,
+        "ms": 14335.38,
+        "retained": 1025
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 1025,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 0.468,
+        "retained": 1025
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 1025,
+        "phase": "expired",
+        "calls": 1025,
+        "ms": 15714.24,
+        "retained": 1025
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 1025,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 0.462,
+        "retained": 1025
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 1024,
+        "phase": "cold",
+        "calls": 1024,
+        "ms": 14428.369,
+        "retained": 1024
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 1024,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 0.481,
+        "retained": 1024
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 1024,
+        "phase": "expired",
+        "calls": 1024,
+        "ms": 14576.87,
+        "retained": 1024
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 1024,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 0.492,
+        "retained": 1024
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 1024,
+        "phase": "cold",
+        "calls": 1024,
+        "ms": 14963.014,
+        "retained": 1024
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 1024,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 0.574,
+        "retained": 1024
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 1024,
+        "phase": "expired",
+        "calls": 1024,
+        "ms": 13014.833,
+        "retained": 1024
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 1024,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 0.568,
+        "retained": 1024
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 1023,
+        "phase": "cold",
+        "calls": 1023,
+        "ms": 17510.309,
+        "retained": 1023
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 1023,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 0.591,
+        "retained": 1023
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 1023,
+        "phase": "expired",
+        "calls": 1023,
+        "ms": 16825.196,
+        "retained": 1023
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 1023,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 0.583,
+        "retained": 1023
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 1023,
+        "phase": "cold",
+        "calls": 1023,
+        "ms": 14592.679,
+        "retained": 1023
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 1023,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 0.489,
+        "retained": 1023
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 1023,
+        "phase": "expired",
+        "calls": 1023,
+        "ms": 16307.097,
+        "retained": 1023
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 1023,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 0.469,
+        "retained": 1023
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 1536,
+        "phase": "cold",
+        "calls": 1536,
+        "ms": 22492.851,
+        "retained": 1536
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 1536,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 0.692,
+        "retained": 1536
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 1536,
+        "phase": "expired",
+        "calls": 1536,
+        "ms": 19419.917,
+        "retained": 1536
+      },
+      {
+        "platform": "darwin",
+        "variant": "candidate",
+        "directories": 1536,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 0.653,
+        "retained": 1536
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 1536,
+        "phase": "cold",
+        "calls": 1536,
+        "ms": 18351.431,
+        "retained": 1024
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 1536,
+        "phase": "warm",
+        "calls": 1055,
+        "ms": 12883.984,
+        "retained": 1024
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 1536,
+        "phase": "expired",
+        "calls": 1536,
+        "ms": 19432.416,
+        "retained": 1024
+      },
+      {
+        "platform": "darwin",
+        "variant": "baseline",
+        "directories": 1536,
+        "phase": "rewarm",
+        "calls": 1055,
+        "ms": 15982.164,
+        "retained": 1024
+      }
+    ],
+    "linux": [
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 1,
+        "phase": "cold",
+        "calls": 1,
+        "ms": 1.608,
+        "retained": 1
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 1,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 0.004,
+        "retained": 1
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 1,
+        "phase": "expired",
+        "calls": 1,
+        "ms": 1.381,
+        "retained": 1
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 1,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 0.003,
+        "retained": 1
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 1,
+        "phase": "cold",
+        "calls": 1,
+        "ms": 1.459,
+        "retained": 1
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 1,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 0.004,
+        "retained": 1
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 1,
+        "phase": "expired",
+        "calls": 1,
+        "ms": 1.773,
+        "retained": 1
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 1,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 0.004,
+        "retained": 1
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 10,
+        "phase": "cold",
+        "calls": 10,
+        "ms": 14.106,
+        "retained": 10
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 10,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 0.019,
+        "retained": 10
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 10,
+        "phase": "expired",
+        "calls": 10,
+        "ms": 14.822,
+        "retained": 10
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 10,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 0.016,
+        "retained": 10
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 10,
+        "phase": "cold",
+        "calls": 10,
+        "ms": 14.867,
+        "retained": 10
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 10,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 0.019,
+        "retained": 10
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 10,
+        "phase": "expired",
+        "calls": 10,
+        "ms": 14.343,
+        "retained": 10
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 10,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 0.02,
+        "retained": 10
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 100,
+        "phase": "cold",
+        "calls": 100,
+        "ms": 143.745,
+        "retained": 100
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 100,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 0.121,
+        "retained": 100
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 100,
+        "phase": "expired",
+        "calls": 100,
+        "ms": 135.154,
+        "retained": 100
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 100,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 0.134,
+        "retained": 100
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 100,
+        "phase": "cold",
+        "calls": 100,
+        "ms": 137.022,
+        "retained": 100
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 100,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 0.125,
+        "retained": 100
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 100,
+        "phase": "expired",
+        "calls": 100,
+        "ms": 138.26,
+        "retained": 100
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 100,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 0.13,
+        "retained": 100
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 1025,
+        "phase": "cold",
+        "calls": 1025,
+        "ms": 1397.435,
+        "retained": 1024
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 1025,
+        "phase": "warm",
+        "calls": 10,
+        "ms": 14.831,
+        "retained": 1024
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 1025,
+        "phase": "expired",
+        "calls": 1025,
+        "ms": 1399.581,
+        "retained": 1024
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 1025,
+        "phase": "rewarm",
+        "calls": 10,
+        "ms": 14.912,
+        "retained": 1024
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 1025,
+        "phase": "cold",
+        "calls": 1025,
+        "ms": 1444.347,
+        "retained": 1025
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 1025,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 1.138,
+        "retained": 1025
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 1025,
+        "phase": "expired",
+        "calls": 1025,
+        "ms": 1428.676,
+        "retained": 1025
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 1025,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 0.966,
+        "retained": 1025
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 1024,
+        "phase": "cold",
+        "calls": 1024,
+        "ms": 1439.659,
+        "retained": 1024
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 1024,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 0.981,
+        "retained": 1024
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 1024,
+        "phase": "expired",
+        "calls": 1024,
+        "ms": 1435.769,
+        "retained": 1024
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 1024,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 1.03,
+        "retained": 1024
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 1024,
+        "phase": "cold",
+        "calls": 1024,
+        "ms": 1426.746,
+        "retained": 1024
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 1024,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 1.044,
+        "retained": 1024
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 1024,
+        "phase": "expired",
+        "calls": 1024,
+        "ms": 1409.174,
+        "retained": 1024
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 1024,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 1.058,
+        "retained": 1024
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 1023,
+        "phase": "cold",
+        "calls": 1023,
+        "ms": 1415.904,
+        "retained": 1023
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 1023,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 1.3,
+        "retained": 1023
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 1023,
+        "phase": "expired",
+        "calls": 1023,
+        "ms": 1425.956,
+        "retained": 1023
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 1023,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 1.217,
+        "retained": 1023
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 1023,
+        "phase": "cold",
+        "calls": 1023,
+        "ms": 1411.184,
+        "retained": 1023
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 1023,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 1.105,
+        "retained": 1023
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 1023,
+        "phase": "expired",
+        "calls": 1023,
+        "ms": 1414.333,
+        "retained": 1023
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 1023,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 0.962,
+        "retained": 1023
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 1536,
+        "phase": "cold",
+        "calls": 1536,
+        "ms": 2135.448,
+        "retained": 1536
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 1536,
+        "phase": "warm",
+        "calls": 0,
+        "ms": 1.596,
+        "retained": 1536
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 1536,
+        "phase": "expired",
+        "calls": 1536,
+        "ms": 2167.218,
+        "retained": 1536
+      },
+      {
+        "platform": "linux",
+        "variant": "candidate",
+        "directories": 1536,
+        "phase": "rewarm",
+        "calls": 0,
+        "ms": 1.446,
+        "retained": 1536
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 1536,
+        "phase": "cold",
+        "calls": 1536,
+        "ms": 2336.203,
+        "retained": 1024
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 1536,
+        "phase": "warm",
+        "calls": 1062,
+        "ms": 1501.747,
+        "retained": 1024
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 1536,
+        "phase": "expired",
+        "calls": 1536,
+        "ms": 2376.386,
+        "retained": 1024
+      },
+      {
+        "platform": "linux",
+        "variant": "baseline",
+        "directories": 1536,
+        "phase": "rewarm",
+        "calls": 1062,
+        "ms": 1681.47,
+        "retained": 1024
+      }
+    ]
+  },
+  "format": {
+    "darwin64": {
+      "base": {
+        "bytes": 14334,
+        "medianMs": 5.767
+      },
+      "candidate": {
+        "bytes": 5630,
+        "medianMs": 5.74
+      }
+    },
+    "darwin1536": {
+      "base": {
+        "bytes": 344062,
+        "medianMs": 28.327
+      },
+      "candidate": {
+        "bytes": 135166,
+        "medianMs": 26.731
+      }
+    },
+    "linux64": {
+      "base": {
+        "bytes": 13822,
+        "medianMs": 2.858
+      },
+      "candidate": {
+        "bytes": 5118,
+        "medianMs": 2.966
+      }
+    },
+    "linux1536": {
+      "base": {
+        "bytes": 331774,
+        "medianMs": 29.324
+      },
+      "candidate": {
+        "bytes": 122878,
+        "medianMs": 29.869
+      }
+    }
+  },
+  "specialPaths": {
+    "darwin tmux 3.5a": {
+      "cases": 7,
+      "baseRows": 2,
+      "baseExact": 0,
+      "candidateExact": 7
+    },
+    "darwin tmux 2.9a": {
+      "cases": 7,
+      "baseRows": 2,
+      "baseExact": 0,
+      "candidateExact": 7
+    },
+    "darwin tmux 3.0a": {
+      "cases": 7,
+      "baseRows": 2,
+      "baseExact": 0,
+      "candidateExact": 7
+    },
+    "darwin tmux 3.1c": {
+      "cases": 7,
+      "baseRows": 2,
+      "baseExact": 0,
+      "candidateExact": 7
+    },
+    "linux tmux 3.3a": {
+      "cases": 7,
+      "baseRows": 2,
+      "baseExact": 0,
+      "candidateExact": 7
+    }
+  },
+  "targetMatrix": [
+    {
+      "version": "tmux 2.9a",
+      "platform": "macOS",
+      "variant": "before",
+      "releaseBinarySha256": "d2ebe09144f206c7ea614cac1e64988f2c31f6b3aef4ec480e997fffd9c9c75b",
+      "rawResultSha256": "b2c19bedd382b7d714092c5e7436a8b2f1cb873282f2d71a77e61a1dcd3976cc",
+      "discoveryPath": true,
+      "savedNameEqualsCLIInput": true,
+      "restoreStatus": 503,
+      "restoreExists": null,
+      "originalInputExists": null,
+      "switchStatus": 410,
+      "switchSessionId": "$1",
+      "initialWSSessionId": "$2",
+      "listCurrentSessionOK": false,
+      "httpCwdExact": true,
+      "ssePathExact": true,
+      "sseNameExact": true,
+      "secondClient": "safe"
+    },
+    {
+      "version": "tmux 2.9a",
+      "platform": "macOS",
+      "variant": "after",
+      "releaseBinarySha256": "0dc8333f3c40cc76b970dc3843e70856111bc3dc371e923925e275edb04c0704",
+      "rawResultSha256": "09d14a54a330e12a957afdc7a087449eaf45493dc4f9930d5e28b075edcbeaf4",
+      "discoveryPath": true,
+      "savedNameEqualsCLIInput": true,
+      "restoreStatus": 200,
+      "restoreExists": true,
+      "originalInputExists": true,
+      "switchStatus": 200,
+      "switchSessionId": "$0",
+      "initialWSSessionId": "$0",
+      "listCurrentSessionOK": true,
+      "httpCwdExact": true,
+      "ssePathExact": true,
+      "sseNameExact": true,
+      "secondClient": "safe"
+    },
+    {
+      "version": "tmux 3.5a",
+      "platform": "macOS",
+      "variant": "before",
+      "releaseBinarySha256": "d2ebe09144f206c7ea614cac1e64988f2c31f6b3aef4ec480e997fffd9c9c75b",
+      "rawResultSha256": "bb25a877537eba00631f59aa7699c358ce984531c37f0f52b5b6b50bd27d1d85",
+      "discoveryPath": true,
+      "savedNameEqualsCLIInput": false,
+      "restoreStatus": 200,
+      "restoreExists": true,
+      "originalInputExists": false,
+      "switchStatus": 200,
+      "switchSessionId": "$0",
+      "initialWSSessionId": "$0",
+      "listCurrentSessionOK": true,
+      "httpCwdExact": false,
+      "ssePathExact": false,
+      "sseNameExact": true,
+      "secondClient": "safe"
+    },
+    {
+      "version": "tmux 3.5a",
+      "platform": "macOS",
+      "variant": "after",
+      "releaseBinarySha256": "0dc8333f3c40cc76b970dc3843e70856111bc3dc371e923925e275edb04c0704",
+      "rawResultSha256": "e9d32cc8a4a06fdf9f75c0f51a204f011bf563080c50d9fd198bf87c821b4cd1",
+      "discoveryPath": true,
+      "savedNameEqualsCLIInput": false,
+      "restoreStatus": 200,
+      "restoreExists": true,
+      "originalInputExists": false,
+      "switchStatus": 200,
+      "switchSessionId": "$0",
+      "initialWSSessionId": "$0",
+      "listCurrentSessionOK": true,
+      "httpCwdExact": true,
+      "ssePathExact": true,
+      "sseNameExact": true,
+      "secondClient": "safe"
+    },
+    {
+      "version": "tmux 3.3a",
+      "platform": "Linux",
+      "variant": "before",
+      "releaseBinarySha256": "a8244155f84c0b32aa596e791c6eafa83a9fa003317fb06413cb684c5863d544",
+      "rawResultSha256": "57417501f0626e7b24eb1cd5da7da86ee5b47f18b170272e3236f2850721d16f",
+      "discoveryPath": true,
+      "savedNameEqualsCLIInput": false,
+      "restoreStatus": 200,
+      "restoreExists": true,
+      "originalInputExists": false,
+      "switchStatus": 200,
+      "switchSessionId": "$0",
+      "initialWSSessionId": "$0",
+      "listCurrentSessionOK": true,
+      "httpCwdExact": true,
+      "ssePathExact": true,
+      "sseNameExact": true,
+      "secondClient": "safe"
+    },
+    {
+      "version": "tmux 3.3a",
+      "platform": "Linux",
+      "variant": "after",
+      "releaseBinarySha256": "f8dbed6dae83e8fb26c35a3ac734d29a577b3aca65ff234c97938cde2b7ba964",
+      "rawResultSha256": "7f75d003551479534ea216f3a963552179b9159f9573e06aaf6d5a4b5458a2a6",
+      "discoveryPath": true,
+      "savedNameEqualsCLIInput": false,
+      "restoreStatus": 200,
+      "restoreExists": true,
+      "originalInputExists": false,
+      "switchStatus": 200,
+      "switchSessionId": "$0",
+      "initialWSSessionId": "$0",
+      "listCurrentSessionOK": true,
+      "httpCwdExact": true,
+      "ssePathExact": true,
+      "sseNameExact": true,
+      "secondClient": "safe"
+    }
+  ],
+  "macCwd": {
+    "mac-final-http": [
+      {
+        "shell": "/bin/bash",
+        "side": "baseline-loop",
+        "medianRequestMs": {
+          "cwd": 16.498,
+          "git/status": 28.711,
+          "events": 16.817
+        },
+        "msPerPromptByBatch": {
+          "same": [
+            2.022,
+            3.846,
+            5.069,
+            1.959,
+            5.014,
+            4.566,
+            0.748,
+            1.252
+          ],
+          "alternating": [
+            2.639,
+            5.592,
+            4.987,
+            5.781,
+            5.212,
+            1.293,
+            1.463,
+            1.994
+          ]
+        }
+      },
+      {
+        "shell": "/bin/bash",
+        "side": "candidate-loop",
+        "medianRequestMs": {
+          "cwd": 19.39,
+          "git/status": 34.604,
+          "events": 19.73
+        },
+        "msPerPromptByBatch": {
+          "same": [
+            1.186,
+            0.833,
+            0.726,
+            0.745,
+            0.87,
+            0.852,
+            0.904,
+            0.925
+          ],
+          "alternating": [
+            1.485,
+            1.639,
+            1.438,
+            1.476,
+            1.632,
+            1.801,
+            1.662,
+            1.595
+          ]
+        }
+      },
+      {
+        "shell": "/bin/zsh",
+        "side": "baseline-loop",
+        "medianRequestMs": {
+          "cwd": 20.23,
+          "git/status": 35.725,
+          "events": 20.295
+        },
+        "msPerPromptByBatch": {
+          "same": [
+            1.524,
+            1.232,
+            1.211,
+            1.345,
+            0.988,
+            1.177,
+            1.207,
+            1.328
+          ],
+          "alternating": [
+            1.417,
+            1.211,
+            1.102,
+            2.581,
+            1.498,
+            1.51,
+            1.632,
+            1.43
+          ]
+        }
+      },
+      {
+        "shell": "/bin/zsh",
+        "side": "candidate-loop",
+        "medianRequestMs": {
+          "cwd": 19.414,
+          "git/status": 34.092,
+          "events": 19.308
+        },
+        "msPerPromptByBatch": {
+          "same": [
+            1.664,
+            1.102,
+            1.389,
+            1.358,
+            1.11,
+            1.124,
+            1.611,
+            0.963
+          ],
+          "alternating": [
+            2.341,
+            2.836,
+            1.939,
+            1.9,
+            2.514,
+            2.429,
+            2.061,
+            1.871
+          ]
+        }
+      }
+    ],
+    "mac-reverse": [
+      {
+        "shell": "/bin/bash",
+        "side": "candidate-loop",
+        "medianRequestMs": {
+          "cwd": 15.926,
+          "git/status": 27.274,
+          "events": 16.218
+        },
+        "msPerPromptByBatch": {
+          "same": [
+            1.634,
+            4.761,
+            4.514,
+            3.507,
+            2.815,
+            3.802,
+            4.327,
+            5.945
+          ],
+          "alternating": [
+            3.381,
+            9.724,
+            7.216,
+            8.525,
+            9.345,
+            8.886,
+            7.309,
+            2.681
+          ]
+        }
+      },
+      {
+        "shell": "/bin/bash",
+        "side": "baseline-loop",
+        "medianRequestMs": {
+          "cwd": 19.505,
+          "git/status": 34.83,
+          "events": 19.97
+        },
+        "msPerPromptByBatch": {
+          "same": [
+            1.595,
+            3.092,
+            4.241,
+            1.221,
+            0.789,
+            0.789,
+            0.806,
+            0.785
+          ],
+          "alternating": [
+            1.754,
+            4.785,
+            4.889,
+            0.926,
+            0.797,
+            0.856,
+            0.902,
+            0.907
+          ]
+        }
+      },
+      {
+        "shell": "/bin/zsh",
+        "side": "candidate-loop",
+        "medianRequestMs": {
+          "cwd": 16.25,
+          "git/status": 28.132,
+          "events": 16.13
+        },
+        "msPerPromptByBatch": {
+          "same": [
+            1.54,
+            1.083,
+            1.164,
+            1.243,
+            0.894,
+            1.293,
+            0.975,
+            0.827
+          ],
+          "alternating": [
+            1.795,
+            2.241,
+            1.964,
+            2.501,
+            1.69,
+            1.606,
+            1.487,
+            1.496
+          ]
+        }
+      },
+      {
+        "shell": "/bin/zsh",
+        "side": "baseline-loop",
+        "medianRequestMs": {
+          "cwd": 15.784,
+          "git/status": 27.108,
+          "events": 16.045
+        },
+        "msPerPromptByBatch": {
+          "same": [
+            0.805,
+            0.806,
+            0.99,
+            4.217,
+            5.637,
+            1.168,
+            1.864,
+            3.636
+          ],
+          "alternating": [
+            0.825,
+            0.94,
+            1.582,
+            5.433,
+            4.458,
+            1.432,
+            4.854,
+            5.488
+          ]
+        }
+      }
+    ],
+    "cwdOnlyCandidate": {
+      "/bin/bash": {
+        "paired-service": {
+          "requests_median_ms": {
+            "cwd": 20.234,
+            "git/status": 34.064,
+            "events": 20.1
+          },
+          "prompt_batch_median_ms": {
+            "same": 0.831,
+            "alternating": 0.919
+          }
+        },
+        "delivery-service": {
+          "requests_median_ms": {
+            "cwd": 20.159,
+            "git/status": 34.438,
+            "events": 19.912
+          },
+          "prompt_batch_median_ms": {
+            "same": 0.877,
+            "alternating": 1.655
+          }
+        }
+      },
+      "/bin/zsh": {
+        "paired-service": {
+          "requests_median_ms": {
+            "cwd": 20.587,
+            "git/status": 34.663,
+            "events": 20.747
+          },
+          "prompt_batch_median_ms": {
+            "same": 0.992,
+            "alternating": 1.038
+          }
+        },
+        "delivery-service": {
+          "requests_median_ms": {
+            "cwd": 19.134,
+            "git/status": 33.025,
+            "events": 18.889
+          },
+          "prompt_batch_median_ms": {
+            "same": 1.245,
+            "alternating": 2.142
+          }
+        }
+      }
+    }
+  },
+  "browser": {
+    "concurrent": {
+      "readableMs": {
+        "base": 321.05,
+        "candidate": 342.25,
+        "pairedDelta": 6.4,
+        "pairedBootstrap95": [
+          -1.9,
+          29.35
+        ]
+      },
+      "firstKeyAcknowledgedMs": {
+        "base": 353.6,
+        "candidate": 373.2,
+        "pairedDelta": 9.7,
+        "pairedBootstrap95": [
+          -1.3,
+          31.65
+        ]
+      },
+      "keyToAckMs": {
+        "base": 21.9,
+        "candidate": 24.25,
+        "pairedDelta": 2.2,
+        "pairedBootstrap95": [
+          -1.6,
+          8.0
+        ]
+      },
+      "pairs": 24
+    },
+    "solo": {
+      "readableMs": {
+        "base": 215.85,
+        "candidate": 221.05,
+        "pairedDelta": 4.4,
+        "pairedBootstrap95": [
+          2.65,
+          7.75
+        ]
+      },
+      "firstKeyAcknowledgedMs": {
+        "base": 247.95,
+        "candidate": 249.95,
+        "pairedDelta": 2.3,
+        "pairedBootstrap95": [
+          -1.8,
+          6.0
+        ]
+      },
+      "keyToAckMs": {
+        "base": 24.4,
+        "candidate": 22.65,
+        "pairedDelta": -2.0,
+        "pairedBootstrap95": [
+          -3.0,
+          -0.7
+        ]
+      },
+      "pairs": 64
+    },
+    "portSwap": {
+      "readableMs": {
+        "base": 220.45,
+        "candidate": 216.6,
+        "pairedDelta": -3.2,
+        "pairedBootstrap95": [
+          -7.0,
+          2.9
+        ]
+      },
+      "firstKeyAcknowledgedMs": {
+        "base": 247.6,
+        "candidate": 246.85,
+        "pairedDelta": -1.2,
+        "pairedBootstrap95": [
+          -5.45,
+          1.05
+        ]
+      },
+      "keyToAckMs": {
+        "base": 22.35,
+        "candidate": 23.0,
+        "pairedDelta": 0.15,
+        "pairedBootstrap95": [
+          -0.5,
+          0.9
+        ]
+      },
+      "pairs": 64
+    },
+    "soloCombined": {
+      "readableMs": {
+        "base": 219.25,
+        "candidate": 220.4,
+        "pairedDelta": 3.0,
+        "pairedBootstrap95": [
+          -0.9,
+          4.55
+        ]
+      },
+      "firstKeyAcknowledgedMs": {
+        "base": 247.8,
+        "candidate": 248.45,
+        "pairedDelta": 0.4,
+        "pairedBootstrap95": [
+          -2.45,
+          2.5
+        ]
+      },
+      "keyToAckMs": {
+        "base": 23.55,
+        "candidate": 22.85,
+        "pairedDelta": -0.5,
+        "pairedBootstrap95": [
+          -1.7,
+          0.2
+        ]
+      }
+    }
+  },
+  "rejectedFixedConcurrency": {
+    "one-busy": {
+      "1": {
+        "scanMs": {
+          "median": 1808.89,
+          "p95": 1854.03,
+          "samples": 6
+        },
+        "serverCpuSeconds": {
+          "median": 1.72,
+          "p95": 1.75,
+          "samples": 6
+        },
+        "wsBody": {
+          "median": 72.65,
+          "p95": 84.15,
+          "samples": 6
+        },
+        "wsAck": {
+          "median": 89.3,
+          "p95": 116.7,
+          "samples": 6
+        },
+        "pageBody": {
+          "median": 248.2,
+          "p95": 262.82,
+          "samples": 6
+        },
+        "pageAck": {
+          "median": 263.6,
+          "p95": 290.02,
+          "samples": 6
+        },
+        "keyAck": {
+          "median": 16.35,
+          "p95": 34.3,
+          "samples": 6
+        },
+        "/api/health": {
+          "perTrialP95Median": 2.45,
+          "pooledP95": 2.52,
+          "totalRequests": 225
+        },
+        "/api/tmux/list?view=sidebar": {
+          "perTrialP95Median": 6.37,
+          "pooledP95": 6.43,
+          "totalRequests": 210
+        }
+      },
+      "2": {
+        "scanMs": {
+          "median": 1807.44,
+          "p95": 1838.96,
+          "samples": 6
+        },
+        "serverCpuSeconds": {
+          "median": 1.71,
+          "p95": 1.74,
+          "samples": 6
+        },
+        "wsBody": {
+          "median": 78.25,
+          "p95": 81.5,
+          "samples": 6
+        },
+        "wsAck": {
+          "median": 98.85,
+          "p95": 130.98,
+          "samples": 6
+        },
+        "pageBody": {
+          "median": 246.2,
+          "p95": 257.95,
+          "samples": 6
+        },
+        "pageAck": {
+          "median": 273.2,
+          "p95": 304.03,
+          "samples": 6
+        },
+        "keyAck": {
+          "median": 26.5,
+          "p95": 45.08,
+          "samples": 6
+        },
+        "/api/health": {
+          "perTrialP95Median": 2.36,
+          "pooledP95": 2.47,
+          "totalRequests": 224
+        },
+        "/api/tmux/list?view=sidebar": {
+          "perTrialP95Median": 8.49,
+          "pooledP95": 8.68,
+          "totalRequests": 203
+        }
+      },
+      "4": {
+        "scanMs": {
+          "median": 2258.08,
+          "p95": 2313.25,
+          "samples": 6
+        },
+        "serverCpuSeconds": {
+          "median": 1.81,
+          "p95": 1.88,
+          "samples": 6
+        },
+        "wsBody": {
+          "median": 75.4,
+          "p95": 103.13,
+          "samples": 6
+        },
+        "wsAck": {
+          "median": 117.15,
+          "p95": 139.5,
+          "samples": 6
+        },
+        "pageBody": {
+          "median": 247.3,
+          "p95": 290.5,
+          "samples": 6
+        },
+        "pageAck": {
+          "median": 286.95,
+          "p95": 324.48,
+          "samples": 6
+        },
+        "keyAck": {
+          "median": 33.3,
+          "p95": 43.1,
+          "samples": 6
+        },
+        "/api/health": {
+          "perTrialP95Median": 2.44,
+          "pooledP95": 2.44,
+          "totalRequests": 279
+        },
+        "/api/tmux/list?view=sidebar": {
+          "perTrialP95Median": 24.74,
+          "pooledP95": 24.09,
+          "totalRequests": 240
+        }
+      }
+    },
+    "two-cpu": {
+      "1": {
+        "scanMs": {
+          "median": 1738.45,
+          "p95": 1782.2,
+          "samples": 6
+        },
+        "serverCpuSeconds": {
+          "median": 1.82,
+          "p95": 1.87,
+          "samples": 6
+        },
+        "wsBody": {
+          "median": 52.1,
+          "p95": 58.87,
+          "samples": 6
+        },
+        "wsAck": {
+          "median": 82.4,
+          "p95": 88.2,
+          "samples": 6
+        },
+        "pageBody": {
+          "median": 229.4,
+          "p95": 243.62,
+          "samples": 6
+        },
+        "pageAck": {
+          "median": 259.1,
+          "p95": 274.03,
+          "samples": 6
+        },
+        "keyAck": {
+          "median": 24.8,
+          "p95": 36.75,
+          "samples": 6
+        },
+        "/api/health": {
+          "perTrialP95Median": 2.31,
+          "pooledP95": 2.49,
+          "totalRequests": 215
+        },
+        "/api/tmux/list?view=sidebar": {
+          "perTrialP95Median": 5.66,
+          "pooledP95": 5.94,
+          "totalRequests": 202
+        }
+      },
+      "2": {
+        "scanMs": {
+          "median": 966.79,
+          "p95": 986.26,
+          "samples": 6
+        },
+        "serverCpuSeconds": {
+          "median": 1.8,
+          "p95": 1.83,
+          "samples": 6
+        },
+        "wsBody": {
+          "median": 52.45,
+          "p95": 57.48,
+          "samples": 6
+        },
+        "wsAck": {
+          "median": 80.15,
+          "p95": 85.23,
+          "samples": 6
+        },
+        "pageBody": {
+          "median": 225.6,
+          "p95": 239.77,
+          "samples": 6
+        },
+        "pageAck": {
+          "median": 254.8,
+          "p95": 266.15,
+          "samples": 6
+        },
+        "keyAck": {
+          "median": 23.5,
+          "p95": 25.77,
+          "samples": 6
+        },
+        "/api/health": {
+          "perTrialP95Median": 2.5,
+          "pooledP95": 2.57,
+          "totalRequests": 118
+        },
+        "/api/tmux/list?view=sidebar": {
+          "perTrialP95Median": 6.57,
+          "pooledP95": 6.67,
+          "totalRequests": 109
+        }
+      },
+      "4": {
+        "scanMs": {
+          "median": 964.36,
+          "p95": 975.93,
+          "samples": 6
+        },
+        "serverCpuSeconds": {
+          "median": 1.8,
+          "p95": 1.83,
+          "samples": 6
+        },
+        "wsBody": {
+          "median": 59.35,
+          "p95": 68.45,
+          "samples": 6
+        },
+        "wsAck": {
+          "median": 85.75,
+          "p95": 101.8,
+          "samples": 6
+        },
+        "pageBody": {
+          "median": 234.8,
+          "p95": 251.0,
+          "samples": 6
+        },
+        "pageAck": {
+          "median": 261.7,
+          "p95": 288.38,
+          "samples": 6
+        },
+        "keyAck": {
+          "median": 22.0,
+          "p95": 40.93,
+          "samples": 6
+        },
+        "/api/health": {
+          "perTrialP95Median": 2.35,
+          "pooledP95": 2.52,
+          "totalRequests": 118
+        },
+        "/api/tmux/list?view=sidebar": {
+          "perTrialP95Median": 7.88,
+          "pooledP95": 8.56,
+          "totalRequests": 108
+        }
+      }
+    }
+  },
+  "siblingPrototype": [
+    {
+      "platform": "Darwin",
+      "results": [
+        {
+          "fixture": "ordinary-and-edge-cases",
+          "paths": 1553,
+          "base": {
+            "git": 1553,
+            "ms": 17824.315
+          },
+          "candidate": {
+            "git": 15,
+            "ms": 205.071
+          }
+        },
+        {
+          "fixture": "parent-not-worktree-root",
+          "paths": 11,
+          "base": {
+            "git": 11,
+            "ms": 120.167
+          },
+          "candidate": {
+            "git": 11,
+            "ms": 130.54
+          }
+        },
+        {
+          "fixture": "git-ceiling",
+          "paths": 8,
+          "base": {
+            "git": 8,
+            "ms": 93.671
+          },
+          "candidate": {
+            "git": 8,
+            "ms": 90.027
+          }
+        }
+      ]
+    },
+    {
+      "platform": "Linux",
+      "results": [
+        {
+          "fixture": "ordinary-and-edge-cases",
+          "paths": 1553,
+          "base": {
+            "git": 1553,
+            "ms": 2072.906
+          },
+          "candidate": {
+            "git": 15,
+            "ms": 82.365
+          }
+        },
+        {
+          "fixture": "parent-not-worktree-root",
+          "paths": 11,
+          "base": {
+            "git": 11,
+            "ms": 13.215
+          },
+          "candidate": {
+            "git": 11,
+            "ms": 13.692
+          }
+        },
+        {
+          "fixture": "git-ceiling",
+          "paths": 8,
+          "base": {
+            "git": 8,
+            "ms": 9.244
+          },
+          "candidate": {
+            "git": 8,
+            "ms": 9.074
+          }
+        }
+      ]
+    }
+  ],
+  "wire": {
+    "wsToText": {
+      "base": 18.109,
+      "candidate": 18.036,
+      "pairedDelta": 0.176,
+      "pairedBootstrap95": [
+        -0.398,
+        0.5
+      ]
+    },
+    "wsToAck": {
+      "base": 21.841,
+      "candidate": 21.779,
+      "pairedDelta": 0.092,
+      "pairedBootstrap95": [
+        -0.387,
+        0.569
+      ]
+    },
+    "keyToAck": {
+      "base": 3.674,
+      "candidate": 3.686,
+      "pairedDelta": 0.013,
+      "pairedBootstrap95": [
+        -0.025,
+        0.05
+      ]
+    }
+  },
+  "largeSidebar": {
+    "full": {
+      "7701": [
+        [
+          4.285,
+          6968
+        ],
+        [
+          8.962,
+          6968
+        ],
+        [
+          18.001,
+          6968
+        ],
+        [
+          4.564,
+          6968
+        ],
+        [
+          10.197,
+          6968
+        ],
+        [
+          3.981,
+          6968
+        ],
+        [
+          4.907,
+          6968
+        ],
+        [
+          4.508,
+          6968
+        ],
+        [
+          3.998,
+          6968
+        ],
+        [
+          5.913,
+          6968
+        ],
+        [
+          7.557,
+          6968
+        ],
+        [
+          4.979,
+          6968
+        ],
+        [
+          4.004,
+          6968
+        ],
+        [
+          7.202,
+          6968
+        ],
+        [
+          8.347,
+          6968
+        ],
+        [
+          4.539,
+          6968
+        ],
+        [
+          4.15,
+          6968
+        ],
+        [
+          3.952,
+          6968
+        ],
+        [
+          5.596,
+          6968
+        ],
+        [
+          10.08,
+          6968
+        ],
+        [
+          9.584,
+          6968
+        ]
+      ],
+      "7702": [
+        [
+          4.169,
+          6968
+        ],
+        [
+          5.089,
+          6968
+        ],
+        [
+          5.121,
+          6968
+        ],
+        [
+          8.508,
+          6968
+        ],
+        [
+          5.271,
+          6968
+        ],
+        [
+          4.45,
+          6968
+        ],
+        [
+          4.544,
+          6968
+        ],
+        [
+          5.255,
+          6968
+        ],
+        [
+          4.944,
+          6968
+        ],
+        [
+          3.79,
+          6968
+        ],
+        [
+          4.581,
+          6968
+        ],
+        [
+          9.714,
+          6968
+        ],
+        [
+          7.712,
+          6968
+        ],
+        [
+          4.358,
+          6968
+        ],
+        [
+          4.242,
+          6968
+        ],
+        [
+          4.585,
+          6968
+        ],
+        [
+          5.263,
+          6968
+        ],
+        [
+          4.539,
+          6968
+        ],
+        [
+          5.552,
+          6968
+        ],
+        [
+          6.22,
+          6968
+        ],
+        [
+          7.31,
+          6968
+        ]
+      ]
+    },
+    "revalidate": {
+      "7701": [
+        [
+          5.506,
+          0
+        ],
+        [
+          3.906,
+          0
+        ],
+        [
+          6.156,
+          0
+        ],
+        [
+          4.083,
+          0
+        ],
+        [
+          6.379,
+          0
+        ],
+        [
+          3.772,
+          0
+        ],
+        [
+          5.743,
+          0
+        ],
+        [
+          9.932,
+          0
+        ],
+        [
+          8.612,
+          0
+        ],
+        [
+          3.744,
+          0
+        ],
+        [
+          3.211,
+          0
+        ],
+        [
+          4.785,
+          0
+        ],
+        [
+          3.326,
+          0
+        ],
+        [
+          3.447,
+          0
+        ],
+        [
+          4.088,
+          0
+        ],
+        [
+          6.133,
+          0
+        ],
+        [
+          9.481,
+          0
+        ],
+        [
+          7.87,
+          0
+        ],
+        [
+          3.718,
+          0
+        ],
+        [
+          3.319,
+          0
+        ],
+        [
+          4.944,
+          0
+        ]
+      ],
+      "7702": [
+        [
+          7.958,
+          0
+        ],
+        [
+          3.614,
+          0
+        ],
+        [
+          3.504,
+          0
+        ],
+        [
+          3.222,
+          0
+        ],
+        [
+          3.021,
+          0
+        ],
+        [
+          3.39,
+          0
+        ],
+        [
+          4.57,
+          0
+        ],
+        [
+          8.311,
+          0
+        ],
+        [
+          8.999,
+          0
+        ],
+        [
+          4.428,
+          0
+        ],
+        [
+          3.356,
+          0
+        ],
+        [
+          3.196,
+          0
+        ],
+        [
+          3.245,
+          0
+        ],
+        [
+          3.157,
+          0
+        ],
+        [
+          4.527,
+          0
+        ],
+        [
+          7.892,
+          0
+        ],
+        [
+          14.534,
+          0
+        ],
+        [
+          4.728,
+          0
+        ],
+        [
+          3.858,
+          0
+        ],
+        [
+          4.096,
+          0
+        ],
+        [
+          3.019,
+          0
+        ]
+      ]
+    },
+    "sessions": 1536,
+    "removedSessionObserved": true
+  },
+  "regressions": [
+    "1 herdr input and 15 connected indicator",
+    "2 multiline paste API through text input UI",
+    "3 Ctrl Alt Shift arrow combinations",
+    "4 pinch emits correct resized dimensions",
+    "5 switch pane using sidebar",
+    "6 simultaneous viewers under P0",
+    "6 simultaneous viewers under P2",
+    "7 hidden controller release and visible restore",
+    "8 Detach behavior 7701",
+    "8 Detach behavior 7702",
+    "11 Git Diff panel",
+    "12 image paste upload",
+    "13 goal and prompt boards load with negotiated compression",
+    "9/10 plain shell and tmux restore within two minutes"
+  ]
+}
