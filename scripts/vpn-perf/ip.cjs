@@ -12,7 +12,7 @@ const rounds = Number(count)
 assert.ok(Number.isSafeInteger(rounds) && rounds > 0)
 const profiles = { LAN: [0, 0], P0: [25, 0], P1: [150, 128], P2: [400, 32] }
 assert.ok(Object.hasOwn(profiles, profile))
-assert.ok(['query', 'fragment-candidate'].includes(links))
+assert.ok(['query', 'fragment', 'fragment-candidate'].includes(links))
 assert.equal(process.env.HC_SOCKET, '/tmp/vpn-core.sock')
 assert.equal(execFileSync('ip', ['-o', 'link', 'show'], { encoding: 'utf8' }).trim().split('\n').length, 1)
 const host = '192.0.2.1'
@@ -47,7 +47,7 @@ async function emulateCpu(page) {
 }
 
 async function visit(page, round, port, action, pane, key) {
-  const fragment = links === 'fragment-candidate' && port === 7702
+  const fragment = links === 'fragment' || (links === 'fragment-candidate' && port === 7702)
   const prefix = fragment ? '#mux=herdr&pane=' : '?mux=herdr&pane='
   const url = 'http://' + host + ':' + (port + 10) + '/' + (pane ? prefix + pane.address : '')
   const start = Date.now()

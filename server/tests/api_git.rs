@@ -414,3 +414,57 @@ async fn git_branches_in_non_git_dir_returns_400() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "not_git_repo");
 }
+
+#[tokio::test]
+#[serial]
+async fn batch_diffs_match_single_reads_and_keep_last_duplicate_in_request_order() {
+    let repo = TestRepo::new();
+    repo.write("README.md", "staged\n");
+    repo.git(&["add", "README.md"]);
+    repo.write("README.md", "working tree\n");
+    repo.write("new.txt", "untracked\n");
+    let app = test_app();
+    for last_staged in [true, false] {
+        let requests = json!({"files":[
+            {"file":"README.md","staged":!last_staged},
+            {"file":"new.txt","staged":false},
+            {"file":"missing","staged":true},
+            {"file":"README.md","staged":last_staged}
+        ]});
+        let batch = body_json(send_post_json(app.clone(), "/api/git/batch-file-diff", requests).await).await;
+        for (file, staged) in [("README.md", last_staged), ("new.txt", false)] {
+            let url = format!("/api/git/file-diff?file={file}&staged={staged}");
+            let single = body_json(send_get(app.clone(), &url).await).await;
+            assert_eq!(single["additions"], 1);
+            assert_eq!(batch[file], single);
+        }
+        assert_eq!(batch["missing"], json!({"hunks":[],"additions":0,"deletions":0}));
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn large_reviews_preserve_git_pathspecs_and_untracked_files() {
+    let repo = TestRepo::new();
+    std::fs::create_dir(repo.path.join("sub")).unwrap();
+    for file in ["sub/a", "sub/b", "with space", "plain"] {
+        repo.write(file, "indexed\n");
+    }
+    repo.git(&["add", "."]);
+    for file in ["sub/a", "sub/b", "with space", "plain", "new-one", "new-two", "new-three", "new-four"] {
+        repo.write(file, "new line\n");
+    }
+    let app = test_app();
+    for names in [
+        &["plain", "sub/a", "sub/b", "with space", "sub", "sub/*", "new-one"][..],
+        &["new-one", "new-two", "new-three", "new-four"][..],
+    ] {
+        let files: Vec<_> = names.iter().map(|name| json!({"file": name, "staged": false})).collect();
+        let batch = body_json(send_post_json(app.clone(), "/api/git/batch-file-diff", json!({"files":files})).await).await;
+        for &name in names {
+            let url = format!("/api/git/file-diff?file={}", name.replace(' ', "%20"));
+            let single = body_json(send_get(app.clone(), &url).await).await;
+            assert_eq!(batch[name], single, "mismatched diff for {name}");
+        }
+    }
+}

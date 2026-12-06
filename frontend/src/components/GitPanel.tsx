@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react'
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTerminal } from '../contexts/TerminalContext'
 import { withTerminalTarget } from '../utils/terminal-api'
 import { requestSignal } from '../utils/network-quality'
@@ -143,9 +143,13 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
   const [commitDiffError, setCommitDiffError] = useState(false)
   const [hunkDiscardConfirm, setHunkDiscardConfirm] = useState<{ filename: string; hunk: DiffHunk } | null>(null)
 
+  const expansionRevision = useRef(0)
+  useEffect(() => () => { expansionRevision.current += 1 }, [isOpen, gitUrl])
+
   const fetchStatus = useCallback(async () => {
     const data = await gitFetch<GitStatus>(gitUrl('/api/git/status'))
     if (data) setStatus(data)
+    return data
   }, [gitUrl])
 
   const fetchLog = useCallback(async () => {
@@ -189,6 +193,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
           setCommitDiff(null)
           setCommitDiffError(false)
         } else if (expandedFile) {
+          expansionRevision.current += 1
           setExpandedFile(null)
           setFileDiff(null)
         } else {
@@ -202,6 +207,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
   }, [isOpen, onClose, expandedFile, discardConfirm, reviewMode, hunkDiscardConfirm])
 
   const toggleFileDiff = async (file: string, staged: boolean) => {
+    const revision = ++expansionRevision.current
     const key = `${staged ? 's' : 'u'}:${file}`
     if (expandedFile === key) {
       setExpandedFile(null)
@@ -213,8 +219,10 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
     const data = await gitFetch<FileDiff>(
       gitUrl(`/api/git/file-diff?file=${encodeURIComponent(file)}&staged=${staged}`)
     )
-    setFileDiff(data)
-    setDiffLoading(false)
+    if (revision === expansionRevision.current) {
+      setFileDiff(data)
+      setDiffLoading(false)
+    }
   }
 
   const withAction = async (fn: () => Promise<void>) => {
@@ -248,23 +256,24 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
       ? { patch: buildHunkPatch(filename, invertHunk(hunk), fileStatus) }
       : { patch: buildHunkPatch(filename, hunk, fileStatus) }
 
+    const revision = expansionRevision.current
     setActionInProgress(true)
     await gitPost(url, body)
-    await fetchStatus()
 
-    if (expandedFile) {
-      const [prefix, file] = [expandedFile[0], expandedFile.substring(2)]
-      const staged = prefix === 's'
+    const refreshExpanded = async () => {
+      if (!expandedFile || revision !== expansionRevision.current) return
+      const file = expandedFile.substring(2)
+      const staged = expandedFile[0] === 's'
       const updated = await gitFetch<FileDiff>(
         gitUrl(`/api/git/file-diff?file=${encodeURIComponent(file)}&staged=${staged}`)
       )
-      setFileDiff(updated)
+      if (revision === expansionRevision.current) setFileDiff(updated)
     }
-
-    if (reviewMode && !selectedCommit) {
-      await loadReviewDiffs()
+    const refreshReview = async () => {
+      const nextStatus = await fetchStatus()
+      if (reviewMode && !selectedCommit) await loadReviewDiffs(nextStatus ?? status)
     }
-
+    await Promise.all([refreshExpanded(), refreshReview()])
     setActionInProgress(false)
   }
 
@@ -281,20 +290,20 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
     const result = await gitPost(gitUrl('/api/git/commit'), { message: commitMsg.trim() })
     if (result?.success) {
       setCommitMsg('')
-      await fetchStatus()
-      await fetchLog()
+      await Promise.all([fetchStatus(), fetchLog()])
     }
     setActionInProgress(false)
   }
 
-  const loadReviewDiffs = useCallback(async () => {
-    if (!status) return
+  const loadReviewDiffs = useCallback(async (snapshot: GitStatus | null) => {
+    if (!snapshot) return
     setReviewLoading(true)
-    const allFiles = [...status.unstaged, ...status.staged]
+    const allFiles = [...snapshot.unstaged, ...snapshot.staged]
+    const staged = new Set(snapshot.staged.map(entry => entry.file))
     const uniqueFiles = [...new Map(allFiles.map(f => [f.file, f])).values()]
     const batchEntries = uniqueFiles.map(f => ({
       file: f.file,
-      staged: status.staged.some(s => s.file === f.file),
+      staged: staged.has(f.file),
     }))
 
     const result = await gitFetch<Record<string, FileDiff>>(gitUrl('/api/git/batch-file-diff'), {
@@ -311,7 +320,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
     }
     setReviewDiffs(diffs)
     setReviewLoading(false)
-  }, [gitUrl, status])
+  }, [gitUrl])
 
   const enterReviewMode = async () => {
     setSelectedCommit(null)
@@ -319,7 +328,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
     setCommitDiffError(false)
     setCollapsedReviewFiles(new Set(allFiles.map(file => file.file)))
     setReviewMode(true)
-    await loadReviewDiffs()
+    await loadReviewDiffs(status)
   }
 
   const enterCommitReview = async (entry: GitLogEntry) => {
@@ -360,6 +369,11 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
     }
     return allFiles
   }, [selectedCommit, commitDiff, allFiles])
+
+  const stagedReviewFiles = useMemo(
+    () => new Set(reviewMode ? status?.staged.map(entry => entry.file) : []),
+    [reviewMode, status],
+  )
 
   const activeReviewDiffs = useMemo(() => {
     if (!selectedCommit) return reviewDiffs
@@ -446,7 +460,6 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
             ) : (
               reviewFiles.map(f => {
                 const diff = activeReviewDiffs.get(f.file)
-                const isStaged = staged.some(s => s.file === f.file)
                 const isCollapsed = collapsedReviewFiles.has(f.file)
                 return (
                   <div key={f.file} id={`review-file-${f.file.replace(/[^a-zA-Z0-9]/g, '-')}`}>
@@ -473,7 +486,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({ isOpen, onClose }) => {
                         diff={diff ?? null}
                         loading={false}
                         filename={f.file}
-                        staged={isStaged}
+                        staged={stagedReviewFiles.has(f.file)}
                         fileStatus={f.status}
                         onHunkAction={handleHunkAction}
                         onHunkDiscardConfirm={(filename, hunk) => setHunkDiscardConfirm({ filename, hunk })}

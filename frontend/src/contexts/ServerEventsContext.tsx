@@ -251,7 +251,9 @@ export const ServerEventsProvider: React.FC<{ children: React.ReactNode }> = ({ 
     notificationTimersRef.current = {}
   }, [])
 
+  const tmuxEventRevision = useRef(0)
   const applyData = useCallback((data: EventPayload) => {
+    tmuxEventRevision.current += 1
     setBranch(data.branch ?? '')
     setPath(data.path ?? '')
     setTuiActive(data.tuiActive ?? false)
@@ -259,48 +261,51 @@ export const ServerEventsProvider: React.FC<{ children: React.ReactNode }> = ({ 
     setIsOffline(false)
   }, [applyTmux])
 
-  const pollPendingRef = useRef(false)
+  const pollPendingRef = useRef<number | null>(null)
   const fetchPollData = useCallback(async () => {
     const generation = targetGeneration.current
     if (mux === 'herdr') {
       herdrRefreshRef.current()
       return
     }
-    if (pollPendingRef.current) return
-    pollPendingRef.current = true
-    try {
-      const ttyParam = clientTtyRef.current ? `?client_tty=${encodeURIComponent(clientTtyRef.current)}` : ''
-      const [diffRes, tmuxRes, paneModeRes] = await Promise.all([
-        fetch(withTerminalTarget('/api/diff?metadata_only=true', mux, paneId, clientTtyRef.current), { signal: requestSignal(3000) }),
-        fetch(`/api/tmux/list${ttyParam}`, { signal: requestSignal(3000) }),
-        fetch(`/api/tmux/pane-mode${ttyParam}`, { signal: requestSignal(3000) }),
-      ])
-      if (generation !== targetGeneration.current) return
-      if (diffRes.ok) {
-        const data = await diffRes.json()
-        if (generation !== targetGeneration.current) return
-        setBranch(data.branch ?? '')
-        setPath(data.git_root ?? data.cwd ?? '')
+    if (pollPendingRef.current === generation) return
+    pollPendingRef.current = generation
+    const revision = tmuxEventRevision.current
+    const current = () => generation === targetGeneration.current && revision === tmuxEventRevision.current
+    const tty = clientTtyRef.current
+    const ttyParam = tty ? `?client_tty=${encodeURIComponent(tty)}` : ''
+    let failed = false
+    const read = async <T,>(url: string, apply: (data: T) => void) => {
+      try {
+        const response = await fetch(url, { signal: requestSignal(3000) })
+        if (!response.ok || !current()) return
+        const data: T = await response.json()
+        if (current()) apply(data)
+      } catch (error) {
+        if (current() && !failed) {
+          failed = true
+          setIsOffline(true)
+          console.error('[ServerEvents] Poll failed:', error)
+        }
       }
-      if (tmuxRes.ok) {
-        const data = await tmuxRes.json()
-        if (generation !== targetGeneration.current) return
-        applyTmux(data)
-      }
-      if (paneModeRes.ok) {
-        const data = await paneModeRes.json()
-        if (generation !== targetGeneration.current) return
-        setTuiActive(data.tuiActive ?? false)
-      }
-      setIsOffline(false)
-    } catch (error) {
-      if (generation !== targetGeneration.current) return
-      console.error('[ServerEvents] Poll failed:', error)
-      setIsOffline(true)
-    } finally {
-      pollPendingRef.current = false
     }
-  }, [applyHerdr, applyTmux, mux, paneId])
+    try {
+      // Paint each field as its own response arrives. A slow Git process must
+      // not hold the pane mode or session list behind its response.
+      await Promise.all([
+        read<{ branch?: string; git_root?: string; cwd?: string }>(
+          withTerminalTarget('/api/diff?metadata_only=true', mux, paneId, tty), data => {
+            setBranch(data.branch ?? '')
+            setPath(data.git_root ?? data.cwd ?? '')
+          }),
+        read<RawTmuxPayload>(`/api/tmux/list${ttyParam}`, applyTmux),
+        read<{ tuiActive?: boolean }>(`/api/tmux/pane-mode${ttyParam}`, data => setTuiActive(data.tuiActive ?? false)),
+      ])
+      if (current() && !failed) setIsOffline(false)
+    } finally {
+      if (pollPendingRef.current === generation) pollPendingRef.current = null
+    }
+  }, [applyTmux, mux, paneId])
 
   const startPolling = useCallback(() => {
     if (pollIntervalRef.current) return
@@ -323,12 +328,13 @@ export const ServerEventsProvider: React.FC<{ children: React.ReactNode }> = ({ 
   useEffect(() => {
     if (mux === 'herdr') return
     let cancelled = false
+    const revision = tmuxEventRevision.current
     const load = async () => {
       try {
         const response = await fetch('/api/tmux/list', { signal: requestSignal(3000) })
         if (response.ok && !cancelled) {
           const data = await response.json()
-          if (!cancelled) applyTmux(data)
+          if (!cancelled && revision === tmuxEventRevision.current) applyTmux(data)
         }
       } catch (error) {
         console.error('[ServerEvents] Initial session load failed:', error)

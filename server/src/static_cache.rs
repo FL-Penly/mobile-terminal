@@ -5,18 +5,26 @@ use bytes::Bytes;
 use flate2::{write::GzEncoder, Compression};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
-    io::Write,
+    collections::{hash_map::RandomState, HashMap},
+    hash::BuildHasher,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
 
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ENTRIES: usize = 32;
 
+#[derive(Clone, Copy)]
+enum Encoding {
+    Identity,
+    Gzip,
+    Brotli,
+}
+
+#[derive(Clone)]
 struct Entry {
     etag: String,
     raw: Bytes,
@@ -25,32 +33,102 @@ struct Entry {
     brotli: Option<Bytes>,
 }
 
+impl Entry {
+    fn cached(&self, encoding: Encoding) -> Option<(Bytes, bool)> {
+        match encoding {
+            Encoding::Identity => Some((self.raw.clone(), false)),
+            Encoding::Gzip
+                if self
+                    .retry_sidecar_at
+                    .is_some_and(|at| at <= tokio::time::Instant::now()) =>
+            {
+                None
+            }
+            Encoding::Gzip => self.gzip.clone().map(|bytes| (bytes, true)),
+            Encoding::Brotli => self.brotli.clone().map(|bytes| (bytes, true)),
+        }
+    }
+
+    fn size(&self) -> usize {
+        self.raw.len()
+            + self.gzip.as_ref().map_or(0, Bytes::len)
+            + self.brotli.as_ref().map_or(0, Bytes::len)
+    }
+
+    // Called on a blocking worker. A partially installed sidecar cannot replace
+    // verified bytes. Retry missing gzip sidecars after serving the fallback.
+    fn encode(&mut self, path: &Path, encoding: Encoding) -> std::io::Result<()> {
+        match encoding {
+            Encoding::Identity => {}
+            Encoding::Brotli => self.brotli = read_sidecar(path, &self.raw, "br"),
+            Encoding::Gzip => {
+                if let Some(encoded) = read_sidecar(path, &self.raw, "gz") {
+                    self.gzip = Some(encoded);
+                    self.retry_sidecar_at = None;
+                } else {
+                    if self.gzip.is_none() {
+                        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+                        encoder.write_all(&self.raw)?;
+                        self.gzip = Some(encoder.finish()?.into());
+                    }
+                    if path.extension().is_some_and(|ext| ext == "html") {
+                        self.retry_sidecar_at =
+                            Some(tokio::time::Instant::now() + std::time::Duration::from_secs(5));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct Entries {
     files: HashMap<PathBuf, Entry>,
     bytes: usize,
 }
 
+impl Entries {
+    fn get(&self, path: &Path, etag: &str) -> Option<&Entry> {
+        self.files.get(path).filter(|entry| entry.etag == etag)
+    }
+
+    fn insert(&mut self, path: PathBuf, entry: Entry) {
+        if let Some(old) = self.files.remove(&path) {
+            self.bytes -= old.size();
+        }
+        let size = entry.size();
+        if size > MAX_CACHE_BYTES {
+            return;
+        }
+        if self.bytes + size > MAX_CACHE_BYTES || self.files.len() >= MAX_ENTRIES {
+            self.files.clear();
+            self.bytes = 0;
+        }
+        self.bytes += size;
+        self.files.insert(path, entry);
+    }
+}
+
+#[derive(Default)]
+struct Cache {
+    entries: Mutex<Entries>,
+    // Bound concurrent disk/codec work. The same path always rechecks the cache
+    // behind the same gate, including while a different encoding is loading.
+    loaders: [Arc<Mutex<()>>; 4],
+    hash: RandomState,
+}
+
 #[derive(Clone, Default)]
-pub(crate) struct StaticCache(Arc<Mutex<Entries>>);
+pub(crate) struct StaticCache(Arc<Cache>);
 
 impl StaticCache {
     pub(crate) async fn brotli(&self, path: &Path, etag: &str, size: u64) -> Option<Bytes> {
         if size > MAX_FILE_BYTES || path.extension()? != "html" {
             return None;
         }
-        self.read(path, etag, size, false).await.ok()?;
-        let mut cache = self.0.lock().await;
-        let entry = cache.files.get(path).filter(|entry| entry.etag == etag)?;
-        if let Some(encoded) = &entry.brotli {
-            return Some(encoded.clone());
-        }
-        let encoded = read_sidecar(path, &entry.raw, "br").await?;
-        if cache.bytes + encoded.len() <= MAX_CACHE_BYTES {
-            cache.files.get_mut(path)?.brotli = Some(encoded.clone());
-            cache.bytes += encoded.len();
-        }
-        Some(encoded)
+        let (bytes, encoded) = self.load(path, etag, Encoding::Brotli).await.ok()?;
+        encoded.then_some(bytes)
     }
 
     pub(crate) async fn read(
@@ -63,108 +141,88 @@ impl StaticCache {
         if size > MAX_FILE_BYTES {
             return tokio::fs::read(path).await.map(|raw| (raw.into(), false));
         }
-        // Single-flight reads/compression avoid multiplying CPU and allocations
-        // during concurrent refreshes. API and terminal traffic never use this lock.
-        let mut cache = self.0.lock().await;
-        let cached = cache.files.get(path).filter(|entry| entry.etag == etag);
-        if let Some(entry) = cached {
-            if !gzip {
-                return Ok((entry.raw.clone(), false));
-            }
-            if let Some(encoded) = &entry.gzip {
-                if entry.retry_sidecar_at.is_none_or(|retry| tokio::time::Instant::now() < retry) {
-                    return Ok((encoded.clone(), true));
-                }
-            }
+        self.load(
+            path,
+            etag,
+            if gzip {
+                Encoding::Gzip
+            } else {
+                Encoding::Identity
+            },
+        )
+        .await
+    }
+
+    async fn load(
+        &self,
+        path: &Path,
+        etag: &str,
+        encoding: Encoding,
+    ) -> std::io::Result<(Bytes, bool)> {
+        if let Some(hit) = self
+            .0
+            .entries
+            .lock()
+            .await
+            .get(path, etag)
+            .and_then(|e| e.cached(encoding))
+        {
+            return Ok(hit);
         }
-        let (raw, brotli, fallback) = match cached {
-            Some(entry) => (entry.raw.clone(), entry.brotli.clone(), entry.gzip.clone()),
-            None => (tokio::fs::read(path).await?.into(), None, None),
-        };
-        let mut retry_sidecar_at = None;
-        let compressed = if gzip {
-            Some(match read_sidecar(path, &raw, "gz").await {
-                Some(encoded) => encoded,
-                None => {
-                    // The HTML may have arrived before its sidecars. Keep the
-                    // working fallback and check again on a later body request.
-                    if path.extension().is_some_and(|extension| extension == "html") {
-                        retry_sidecar_at = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(5));
-                    }
-                    match fallback {
-                        Some(encoded) => encoded,
-                        None => {
-                            let input = raw.clone();
-                            tokio::task::spawn_blocking(move || {
-                                let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-                                encoder.write_all(&input)?;
-                                encoder.finish().map(Bytes::from)
-                            })
-                            .await
-                            .map_err(std::io::Error::other)??
-                        }
-                    }
-                }
-            })
-        } else {
-            None
-        };
-        let response = match &compressed {
-            Some(bytes) => (bytes.clone(), true),
-            None => (raw.clone(), false),
-        };
-        let bytes = raw.len()
-            + brotli.as_ref().map_or(0, Bytes::len)
-            + compressed.as_ref().map_or(0, Bytes::len);
-        if let Some(old) = cache.files.remove(path) {
-            cache.bytes -= old.raw.len()
-                + old.brotli.as_ref().map_or(0, Bytes::len)
-                + old.gzip.as_ref().map_or(0, Bytes::len);
+        let index = self.0.hash.hash_one(path) as usize % self.0.loaders.len();
+        let gate = self.0.loaders[index].clone().lock_owned().await;
+        let cached = self.0.entries.lock().await.get(path, etag).cloned();
+        if let Some(hit) = cached.as_ref().and_then(|e| e.cached(encoding)) {
+            return Ok(hit);
         }
-        if bytes <= MAX_CACHE_BYTES {
-            if cache.bytes + bytes > MAX_CACHE_BYTES || cache.files.len() >= MAX_ENTRIES {
-                cache.files.clear();
-                cache.bytes = 0;
-            }
-            cache.bytes += bytes;
-            cache.files.insert(
-                path.into(),
-                Entry {
-                    etag: etag.into(),
-                    raw,
-                    gzip: compressed,
-                    retry_sidecar_at,
-                    brotli,
+        let path = path.to_owned();
+        let etag = etag.to_owned();
+        let (path, entry, gate) = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+            let mut entry = match cached {
+                Some(entry) => entry,
+                None => Entry {
+                    etag,
+                    raw: std::fs::read(&path)?.into(),
+                    gzip: None,
+                    retry_sidecar_at: None,
+                    brotli: None,
                 },
-            );
-        }
-        Ok(response)
+            };
+            entry.encode(&path, encoding)?;
+            Ok((path, entry, gate))
+        })
+        .await
+        .map_err(std::io::Error::other)??;
+        let bytes = match encoding {
+            Encoding::Identity => None,
+            Encoding::Gzip => entry.gzip.as_ref(),
+            Encoding::Brotli => entry.brotli.as_ref(),
+        };
+        let result = (bytes.unwrap_or(&entry.raw).clone(), bytes.is_some());
+        self.0.entries.lock().await.insert(path, entry);
+        drop(gate);
+        Ok(result)
     }
 }
 
-async fn read_sidecar(path: &Path, raw: &[u8], suffix: &str) -> Option<Bytes> {
+fn read_sidecar(path: &Path, raw: &[u8], suffix: &str) -> Option<Bytes> {
     if path.extension()? != "html" {
         return None;
     }
-    let checksum = path.with_extension(format!("html.{suffix}.sha256"));
     let mut expected = String::new();
-    tokio::fs::File::open(checksum)
-        .await
+    std::fs::File::open(path.with_extension(format!("html.{suffix}.sha256")))
         .ok()?
         .take(65)
         .read_to_string(&mut expected)
-        .await
         .ok()?;
     if expected.len() != 64 {
         return None;
     }
     let mut encoded = Vec::new();
-    let file = tokio::fs::File::open(path.with_extension(format!("html.{suffix}")))
-        .await
-        .ok()?;
-    file.take(raw.len() as u64 + 1)
+    std::fs::File::open(path.with_extension(format!("html.{suffix}")))
+        .ok()?
+        .take(raw.len() as u64 + 1)
         .read_to_end(&mut encoded)
-        .await
         .ok()?;
     if encoded.is_empty() || encoded.len() >= raw.len() {
         return None;
@@ -173,10 +231,7 @@ async fn read_sidecar(path: &Path, raw: &[u8], suffix: &str) -> Option<Bytes> {
         .chain_update(raw)
         .chain_update(&encoded)
         .finalize();
-    if format!("{actual:x}") != expected {
-        return None;
-    }
-    Some(encoded.into())
+    (format!("{actual:x}") == expected).then(|| encoded.into())
 }
 
 pub(crate) fn file_etag(metadata: &std::fs::Metadata) -> String {
@@ -275,6 +330,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn simultaneous_cold_reads_share_bytes_and_warm_hits_skip_loader_gates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture");
+        std::fs::write(&path, "contents".repeat(1024)).unwrap();
+        let cache = StaticCache::default();
+        let (left, right) = tokio::join!(
+            cache.read(&path, "v", 8192, true),
+            cache.read(&path, "v", 8192, true),
+        );
+        let left = left.unwrap().0;
+        assert_eq!(left.as_ptr(), right.unwrap().0.as_ptr());
+        let mut guards = Vec::new();
+        for gate in &cache.0.loaders {
+            guards.push(gate.lock().await);
+        }
+        let warm = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            cache.read(&path, "v", 8192, true),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(warm.0.as_ptr(), left.as_ptr());
+    }
+
+    #[tokio::test]
     async fn cache_stays_bounded_across_many_paths() {
         let dir = tempfile::tempdir().unwrap();
         let cache = StaticCache::default();
@@ -285,7 +366,7 @@ mod tests {
                 .read(&path, "version", 512 * 1024, true)
                 .await
                 .unwrap();
-            let entries = cache.0.lock().await;
+            let entries = cache.0.entries.lock().await;
             assert!(entries.files.len() <= MAX_ENTRIES);
             assert!(entries.bytes <= MAX_CACHE_BYTES);
         }

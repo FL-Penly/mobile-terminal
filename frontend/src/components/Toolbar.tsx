@@ -18,9 +18,10 @@ export const Toolbar: React.FC = () => {
   const [isComboOpen, setIsComboOpen] = useState(false)
   const { config, ready: configReady, status: configStatus, update: persistConfig, retry: retryConfig } = useUserConfig()
   const [isSettingsOpen, setIsSettingsOpen] = useState(false)
-  const [isInputOpen, setIsInputOpen] = useState(false)
+  // Mount the input and Git panels on first use, then keep their drafts and review state.
+  const [isInputOpen, setIsInputOpen] = useState<boolean>()
   const [inputPrefill, setInputPrefill] = useState<{ id: number; text: string } | null>(null)
-  const [isGitOpen, setIsGitOpen] = useState(false)
+  const [isGitOpen, setIsGitOpen] = useState<boolean>()
   const [isPickerOpen, setIsPickerOpen] = useState(false)
   const [isExpanded, setIsExpanded] = useState(() => {
     const saved = localStorage.getItem('ttyd_toolbar_expanded')
@@ -120,17 +121,19 @@ export const Toolbar: React.FC = () => {
           {configStatus}
           {configStatus.includes('失败') && <button onClick={retryConfig} className="ml-2 text-accent-blue">重试</button>}
         </div>}
-        <TextInputModal
-          isOpen={isInputOpen}
-          onClose={() => setIsInputOpen(false)}
-          onSend={submitText}
-          prefill={inputPrefill}
-          templatesReady={configReady}
-          presetGroups={config.presetGroups}
-          activePresetGroupId={config.activePresetGroupId}
-          onActivePresetGroupChange={setActivePresetGroup}
-          onPresetGroupsChange={updatePresetGroups}
-        />
+        {isInputOpen !== undefined && (
+          <TextInputModal
+            isOpen={isInputOpen}
+            onClose={() => setIsInputOpen(false)}
+            onSend={submitText}
+            prefill={inputPrefill}
+            templatesReady={configReady}
+            presetGroups={config.presetGroups}
+            activePresetGroupId={config.activePresetGroupId}
+            onActivePresetGroupChange={setActivePresetGroup}
+            onPresetGroupsChange={updatePresetGroups}
+          />
+        )}
 
         {isPickerOpen && configReady && (
           <CommandPicker
@@ -215,10 +218,12 @@ export const Toolbar: React.FC = () => {
         </div>
       </div>
 
-      <SettingsModal
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-      />
+      {isSettingsOpen && (
+        <SettingsModal
+          isOpen={isSettingsOpen}
+          onClose={() => setIsSettingsOpen(false)}
+        />
+      )}
 
       <input
         ref={fileInputRef}
@@ -231,10 +236,12 @@ export const Toolbar: React.FC = () => {
         }}
       />
 
-      <GitPanel
-        isOpen={isGitOpen}
-        onClose={() => setIsGitOpen(false)}
-      />
+      {isGitOpen !== undefined && (
+        <GitPanel
+          isOpen={isGitOpen}
+          onClose={() => setIsGitOpen(false)}
+        />
+      )}
     </>
   )
 }

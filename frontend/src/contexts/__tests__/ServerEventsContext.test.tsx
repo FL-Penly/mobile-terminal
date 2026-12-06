@@ -86,6 +86,26 @@ describe('ServerEventsProvider', () => {
     expect(EventSourceMock.instances[0].close).toHaveBeenCalled()
   })
 
+  it('updates tmux mode while Git is pending and keeps the newer SSE snapshot', async () => {
+    let failGit!: (error: Error) => void
+    const git = new Promise<Response>((_resolve, reject) => { failGit = reject })
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      if (String(input).startsWith('/api/diff')) return git
+      return Promise.resolve(new Response(JSON.stringify(
+        String(input).startsWith('/api/tmux/pane-mode') ? { tuiActive: true } : { sessions: [] },
+      )))
+    }))
+    render(<ServerEventsProvider><Probe /></ServerEventsProvider>)
+    await act(async () => { EventSourceMock.instances[0].onerror?.(new Event('error')) })
+    expect(screen.getByText('loaded:0:online')).toHaveAttribute('data-tui-active', 'true')
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    act(() => { EventSourceMock.instances[1].onmessage?.(new MessageEvent('message', {
+      data: JSON.stringify({ tmux: { sessions: [] }, tuiActive: false }),
+    })) })
+    await act(async () => { failGit(new Error('stale timeout')) })
+    expect(screen.getByText('loaded:0:online')).toHaveAttribute('data-tui-active', 'false')
+  })
+
   it('applies realtime herdr status and notifies once when work becomes idle', async () => {
     terminalState.clientTty = null
     terminalState.mux = 'herdr'

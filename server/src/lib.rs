@@ -81,6 +81,7 @@ pub struct AppState {
     static_dir: PathBuf,
     client_tty: Arc<Mutex<Option<String>>>,
     git_contexts: Arc<Mutex<HashMap<String, String>>>,
+    review_slots: Arc<tokio::sync::Semaphore>,
     tmux_snapshot: Arc<Mutex<DiscoverySnapshot>>,
     tmux_scan_trigger: Arc<tokio::sync::Notify>,
     core: herdr::Core,
@@ -97,6 +98,7 @@ impl AppState {
             static_dir,
             client_tty: Arc::new(Mutex::new(None)),
             git_contexts: Arc::new(Mutex::new(HashMap::new())),
+            review_slots: Arc::new(tokio::sync::Semaphore::new(REVIEW_CONCURRENCY)),
             tmux_snapshot: Arc::new(Mutex::new(DiscoverySnapshot::default())),
             tmux_scan_trigger: Arc::new(tokio::sync::Notify::new()),
             core: herdr::Core::default(),
@@ -141,23 +143,26 @@ pub async fn run() {
 
     // Build router
     let static_cache = static_cache::StaticCache::default();
-    // Compress the entry before listening so the first visitor also uses the cache.
+    // Warm the same cache that serves a cold request while the listener starts.
     let entry = state.static_dir.join("index.html");
-    if let Ok(metadata) = tokio::fs::metadata(&entry).await {
-        if let Err(error) = static_cache
-            .read(&entry, &static_cache::file_etag(&metadata), metadata.len(), true)
-            .await
-        {
-            tracing::warn!("Could not warm frontend cache: {}", error);
+    let warm_cache = static_cache.clone();
+    tokio::spawn(async move {
+        if let Ok(metadata) = tokio::fs::metadata(&entry).await {
+            if let Err(error) = warm_cache
+                .read(&entry, &static_cache::file_etag(&metadata), metadata.len(), true)
+                .await
+            {
+                tracing::warn!("Could not warm frontend cache: {}", error);
+            }
         }
-    }
+    });
     let app = build_router_with_cache(state, static_cache);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], cli.port));
     tracing::info!("Listening on http://0.0.0.0:{}", cli.port);
 
     // Print access URLs
-    print_access_urls(cli.port);
+    tokio::task::spawn_blocking(move || print_access_urls(cli.port));
 
     let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
     axum::serve(
@@ -922,23 +927,7 @@ async fn handle_terminal(socket: WebSocket, state: AppState, initial: Option<Ter
 
     tracing::info!("Terminal session: {}x{}", init_cols, init_rows);
 
-    let wrapper_path = "/tmp/rust_terminal_wrapper.sh";
-    {
-        let shell = state.shell.clone();
-        let tty_file = tty_file_path();
-        let cwd_file = cwd_file_path();
-        let wp = wrapper_path.to_string();
-        if let Err(e) = tokio::task::spawn_blocking(move || {
-            write_wrapper_script(&wp, &shell, &tty_file, &cwd_file);
-        })
-        .await
-        {
-            tracing::error!("Failed to write wrapper script: {}", e);
-            return;
-        }
-    }
-
-    // Step 3: Spawn PTY (blocking OS calls → spawn_blocking)
+    let shell = state.shell.clone();
     struct PtyHandles {
         reader: std::fs::File,
         writer: std::fs::File,
@@ -950,6 +939,8 @@ async fn handle_terminal(socket: WebSocket, state: AppState, initial: Option<Ter
     }
 
     let pty_result = tokio::task::spawn_blocking(move || -> Result<PtyHandles, String> {
+        let wrapper_path = "/tmp/rust_terminal_wrapper.sh";
+        write_wrapper_script(wrapper_path, &shell, &tty_file_path(), &cwd_file_path());
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -1392,8 +1383,9 @@ precmd_functions+=(__ttyd_cwd_hook)
         let script = format!(
             r#"#!/bin/zsh
 unset TMUX TMUX_PANE
-tty > {} 2>/dev/null
-printf '\033]7337;%s\033\\' "$(tty)" 2>/dev/null
+__ttyd_tty=$(tty)
+printf '%s\n' "$__ttyd_tty" > {} 2>/dev/null
+printf '\033]7337;%s\033\\' "$__ttyd_tty" 2>/dev/null
 tmux_rt() {{
     if [ -n "$RUST_TERMINAL_TMUX_SOCKET" ]; then command tmux -L "$RUST_TERMINAL_TMUX_SOCKET" "$@"; else command tmux "$@"; fi
 }}
@@ -1428,8 +1420,9 @@ PROMPT_COMMAND="__ttyd_cwd_hook${{PROMPT_COMMAND:+;$PROMPT_COMMAND}}"
         let script = format!(
             r#"#!/bin/bash
 unset TMUX TMUX_PANE
-tty > {} 2>/dev/null
-printf '\033]7337;%s\033\\' "$(tty)" 2>/dev/null
+__ttyd_tty=$(tty)
+printf '%s\n' "$__ttyd_tty" > {} 2>/dev/null
+printf '\033]7337;%s\033\\' "$__ttyd_tty" 2>/dev/null
 tmux_rt() {{
     if [ -n "$RUST_TERMINAL_TMUX_SOCKET" ]; then command tmux -L "$RUST_TERMINAL_TMUX_SOCKET" "$@"; else command tmux "$@"; fi
 }}
@@ -1452,8 +1445,9 @@ exec bash --rcfile /tmp/rust_terminal_bashrc
         let script = format!(
             r#"#!/bin/sh
 unset TMUX TMUX_PANE
-tty > {} 2>/dev/null
-printf '\033]7337;%s\033\\' "$(tty)" 2>/dev/null
+__ttyd_tty=$(tty)
+printf '%s\n' "$__ttyd_tty" > {} 2>/dev/null
+printf '\033]7337;%s\033\\' "$__ttyd_tty" 2>/dev/null
 tmux_rt() {{
     if [ -n "$RUST_TERMINAL_TMUX_SOCKET" ]; then command tmux -L "$RUST_TERMINAL_TMUX_SOCKET" "$@"; else command tmux "$@"; fi
 }}
@@ -1660,14 +1654,18 @@ fn resolve_git_worktree(
     target: &TerminalTargetQuery,
 ) -> Result<(String, String), ApiError> {
     let cwd = resolve_terminal_cwd(state, target)?;
-    if !is_git_repo(&cwd) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "not_git_repo".into(),
-            format!("'{}' is not a git repository", cwd),
-        ));
-    }
-    let git_root = get_git_root(&cwd);
+    let git_root = match run_cmd_in("git", &["rev-parse", "--show-toplevel"], &cwd) {
+        Ok(root) => root.trim().to_string(),
+        // Bare repositories and .git directories have no working-tree root.
+        Err(_) if is_git_repo(&cwd) => cwd.clone(),
+        Err(_) => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "not_git_repo".into(),
+                format!("'{}' is not a git repository", cwd),
+            ))
+        }
+    };
     Ok((cwd, git_root))
 }
 
@@ -1964,7 +1962,7 @@ fn parse_unified_diff(raw: &str, changed_files: &[ChangedFile]) -> DiffResult {
         } else if let Some(content) = line.strip_prefix('+') {
             file_adds += 1;
             current_lines.push(DiffLine {
-                line_type: "add".to_string(),
+                line_type: "add",
                 old_num: None,
                 new_num: Some(new_line),
                 content: content.to_string(),
@@ -1973,7 +1971,7 @@ fn parse_unified_diff(raw: &str, changed_files: &[ChangedFile]) -> DiffResult {
         } else if let Some(content) = line.strip_prefix('-') {
             file_dels += 1;
             current_lines.push(DiffLine {
-                line_type: "del".to_string(),
+                line_type: "del",
                 old_num: Some(old_line),
                 new_num: None,
                 content: content.to_string(),
@@ -1982,7 +1980,7 @@ fn parse_unified_diff(raw: &str, changed_files: &[ChangedFile]) -> DiffResult {
         } else {
             let content = line.strip_prefix(' ').unwrap_or(line);
             current_lines.push(DiffLine {
-                line_type: "ctx".to_string(),
+                line_type: "ctx",
                 old_num: Some(old_line),
                 new_num: Some(new_line),
                 content: content.to_string(),
@@ -2023,12 +2021,12 @@ fn synthetic_diff_for_new_file(file: &str, git_root: &str) -> String {
         Ok(c) => c,
         Err(_) => return String::new(),
     };
-    let lines: Vec<&str> = content.lines().collect();
-    let count = lines.len();
+    let count = content.lines().count();
     let mut diff = format!(
         "diff --git a/{file} b/{file}\nnew file mode 100644\n--- /dev/null\n+++ b/{file}\n@@ -0,0 +1,{count} @@\n"
     );
-    for line in &lines {
+    diff.reserve(content.len().saturating_add(count));
+    for line in content.lines() {
         diff.push('+');
         diff.push_str(line);
         diff.push('\n');
@@ -2082,29 +2080,36 @@ async fn api_diff(
     axum::extract::State(state): axum::extract::State<AppState>,
     Query(query): Query<DiffQuery>,
 ) -> Response {
-    let outcome = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, ApiError> {
+    #[derive(Serialize)]
+    struct WorktreeDiff {
+        cwd: String,
+        git_root: String,
+        branch: String,
+        #[serde(flatten)]
+        diff: DiffResult,
+    }
+
+    let outcome = tokio::task::spawn_blocking(move || -> Result<Response, ApiError> {
         let (cwd, git_root) = resolve_git_worktree(&state, &query.target)?;
         let branch = get_branch(&git_root);
-        // Status refreshes need repository identity, not a scan of every changed file.
         if query.metadata_only {
-            return Ok(serde_json::json!({
-                "cwd": cwd,
-                "git_root": git_root,
-                "branch": branch,
-            }));
+            return Ok(Json(
+                serde_json::json!({ "cwd": cwd, "git_root": git_root, "branch": branch }),
+            )
+            .into_response());
         }
-        let diff_data = get_files_diff(&git_root);
-        Ok(serde_json::json!({
-            "cwd": cwd,
-            "git_root": git_root,
-            "branch": branch,
-            "files": diff_data.files,
-            "summary": diff_data.summary,
-        }))
+        let diff = get_files_diff(&git_root);
+        Ok(Json(WorktreeDiff {
+            cwd,
+            git_root,
+            branch,
+            diff,
+        })
+        .into_response())
     })
     .await;
     match outcome {
-        Ok(Ok(payload)) => Json(payload).into_response(),
+        Ok(Ok(response)) => response,
         Ok(Err((status, code, msg))) => json_error(&code, &msg, status),
         Err(_) => json_error(
             "internal_error",
@@ -2692,50 +2697,20 @@ async fn api_git_file_diff(
         );
     }
 
-    let outcome = tokio::task::spawn_blocking(move || -> Result<DiffResult, ApiError> {
-        let (_, git_root) = resolve_git_worktree(&state, &query.target)?;
-        let file = query.file.clone();
-        let is_staged = query.staged.unwrap_or(false);
-        if is_staged {
-            let raw = run_cmd_in("git", &["diff", "--cached", "-U3", "--", &file], &git_root)
-                .unwrap_or_default();
-            let changed = vec![ChangedFile {
-                status: "M".to_string(),
-                filename: file,
-            }];
-            Ok(parse_unified_diff(&raw, &changed))
-        } else {
-            let is_untracked =
-                run_cmd_in("git", &["ls-files", "--error-unmatch", &file], &git_root).is_err();
-            if is_untracked {
-                let raw = synthetic_diff_for_new_file(&file, &git_root);
-                let changed = vec![ChangedFile {
-                    status: "A".to_string(),
-                    filename: file,
-                }];
-                Ok(parse_unified_diff(&raw, &changed))
-            } else {
-                let raw =
-                    run_cmd_in("git", &["diff", "-U3", "--", &file], &git_root).unwrap_or_default();
-                let changed = vec![ChangedFile {
-                    status: "M".to_string(),
-                    filename: file,
-                }];
-                Ok(parse_unified_diff(&raw, &changed))
-            }
-        }
+    let outcome = tokio::task::spawn_blocking(move || -> Result<Response, ApiError> {
+        let (_, root) = resolve_git_worktree(&state, &query.target)?;
+        Ok(Json(read_file_diff(
+            &root,
+            query.file,
+            query.staged.unwrap_or(false),
+            None,
+        ))
+        .into_response())
     })
     .await;
 
     match outcome {
-        Ok(Ok(diff)) => {
-            let file_diff = diff.files.into_iter().next();
-            match file_diff {
-                Some(f) => json_response(&f),
-                None => Json(serde_json::json!({ "hunks": [], "additions": 0, "deletions": 0 }))
-                    .into_response(),
-            }
-        }
+        Ok(Ok(response)) => response,
         Ok(Err((status, code, msg))) => json_error(&code, &msg, status),
         Err(_) => json_error(
             "internal_error",
@@ -2763,66 +2738,152 @@ async fn api_git_batch_file_diff(
     Query(target): Query<TerminalTargetQuery>,
     Json(body): Json<BatchFileDiffRequest>,
 ) -> Response {
-    let outcome = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, ApiError> {
-        let (_, git_root) = resolve_git_worktree(&state, &target)?;
-
-        let mut results = serde_json::Map::new();
-        for entry in &body.files {
-            let diff = if entry.staged {
-                let raw = run_cmd_in(
-                    "git",
-                    &["diff", "--cached", "-U3", "--", &entry.file],
-                    &git_root,
-                )
-                .unwrap_or_default();
-                let changed = vec![ChangedFile {
-                    status: "M".to_string(),
-                    filename: entry.file.clone(),
-                }];
-                parse_unified_diff(&raw, &changed)
-            } else {
-                let is_untracked = run_cmd_in(
-                    "git",
-                    &["ls-files", "--error-unmatch", &entry.file],
-                    &git_root,
-                )
-                .is_err();
-                if is_untracked {
-                    let raw = synthetic_diff_for_new_file(&entry.file, &git_root);
-                    let changed = vec![ChangedFile {
-                        status: "A".to_string(),
-                        filename: entry.file.clone(),
-                    }];
-                    parse_unified_diff(&raw, &changed)
-                } else {
-                    let raw = run_cmd_in("git", &["diff", "-U3", "--", &entry.file], &git_root)
-                        .unwrap_or_default();
-                    let changed = vec![ChangedFile {
-                        status: "M".to_string(),
-                        filename: entry.file.clone(),
-                    }];
-                    parse_unified_diff(&raw, &changed)
-                }
-            };
-            let file_diff = diff.files.into_iter().next();
-            let value = match file_diff {
-                Some(f) => serde_json::to_value(&f).unwrap_or(serde_json::json!(null)),
-                None => serde_json::json!({ "hunks": [], "additions": 0, "deletions": 0 }),
-            };
-            results.insert(entry.file.clone(), value);
-        }
-        Ok(serde_json::Value::Object(results))
+    let slots = state.review_slots.clone();
+    let Ok(permit) = slots.clone().acquire_owned().await else {
+        return json_error("internal_error", "Review queue closed", StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    let preparation = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let (_, root) = resolve_git_worktree(&state, &target)?;
+        let tracked = batch_tracking_status(&root, &body.files);
+        Ok::<_, ApiError>((Arc::new(root), body.files, tracked))
     })
     .await;
-
-    match outcome {
-        Ok(Ok(val)) => Json(val).into_response(),
-        Ok(Err((status, code, msg))) => json_error(&code, &msg, status),
+    let (root, files, tracked) = match preparation {
+        Ok(Ok(prepared)) => prepared,
+        Ok(Err((status, code, msg))) => return json_error(&code, &msg, status),
+        Err(_) => {
+            return json_error(
+                "internal_error",
+                "Task failed",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        }
+    };
+    // Deliver results in request order so duplicate keys retain last-entry semantics.
+    let mut reads = futures_util::stream::iter(files)
+        .map(|entry| {
+            let tracked = tracked.get(&entry.file).copied();
+            let root = root.clone();
+            let slots = slots.clone();
+            async move {
+                let permit = slots.acquire_owned().await.map_err(|_| ())?;
+                tokio::task::spawn_blocking(move || {
+                    // Cancellation of the HTTP request must not release an active worker's slot.
+                    let _permit = permit;
+                    let file = entry.file;
+                    let diff = read_file_diff(&root, file.clone(), entry.staged, tracked);
+                    (file, diff)
+                })
+                .await
+                .map_err(|_| ())
+            }
+        })
+        .buffered(REVIEW_CONCURRENCY);
+    let mut results = std::collections::BTreeMap::new();
+    while let Some(result) = reads.next().await {
+        let Ok((file, diff)) = result else {
+            return json_error(
+                "internal_error",
+                "Task failed",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            );
+        };
+        results.insert(file, diff);
+    }
+    match tokio::task::spawn_blocking(move || Json(results).into_response()).await {
+        Ok(response) => response,
         Err(_) => json_error(
             "internal_error",
             "Task failed",
             StatusCode::INTERNAL_SERVER_ERROR,
         ),
+    }
+}
+
+const REVIEW_CONCURRENCY: usize = 4;
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum FileDiffBody {
+    File(DiffFile),
+    Empty {
+        hunks: [DiffHunk; 0],
+        additions: u64,
+        deletions: u64,
+    },
+}
+
+// One index scan covers ordinary unstaged paths in a large review. Only exact
+// matches (or an entirely empty result) are conclusive. Git resolves directory,
+// case-folding and pathspec ambiguities through the original per-file lookup.
+fn batch_tracking_status(root: &str, files: &[BatchFileDiffEntry]) -> HashMap<String, bool> {
+    let names: Vec<_> = files
+        .iter()
+        .filter(|entry| !entry.staged)
+        .map(|entry| entry.file.as_str())
+        .filter(|name| {
+            !name.is_empty()
+                && !name.starts_with('-')
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-/ ".contains(&b))
+        })
+        .collect();
+    if names.len() < REVIEW_CONCURRENCY {
+        return HashMap::new();
+    }
+    let mut args = vec!["ls-files", "-z", "--"];
+    args.extend_from_slice(&names);
+    let Ok(output) = run_cmd_in("git", &args, root) else {
+        return HashMap::new();
+    };
+    let matches: HashSet<_> = output.split_terminator('\0').collect();
+    names
+        .into_iter()
+        .filter_map(|name| {
+            if matches.contains(name) {
+                Some((name.to_owned(), true))
+            } else if matches.is_empty() {
+                Some((name.to_owned(), false))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn read_file_diff(root: &str, file: String, staged: bool, tracked: Option<bool>) -> FileDiffBody {
+    let (raw, status) = if staged {
+        (
+            run_cmd_in("git", &["diff", "--cached", "-U3", "--", &file], root).unwrap_or_default(),
+            "M",
+        )
+    } else if !tracked
+        .unwrap_or_else(|| run_cmd_in("git", &["ls-files", "--error-unmatch", &file], root).is_ok())
+    {
+        (synthetic_diff_for_new_file(&file, root), "A")
+    } else {
+        (
+            run_cmd_in("git", &["diff", "-U3", "--", &file], root).unwrap_or_default(),
+            "M",
+        )
+    };
+    let changed = ChangedFile {
+        status: status.into(),
+        filename: file,
+    };
+    match parse_unified_diff(&raw, &[changed])
+        .files
+        .into_iter()
+        .next()
+    {
+        Some(file) => FileDiffBody::File(file),
+        None => FileDiffBody::Empty {
+            hunks: [],
+            additions: 0,
+            deletions: 0,
+        },
     }
 }
 
@@ -5446,7 +5507,7 @@ struct ChangedFile {
 #[derive(Serialize)]
 struct DiffLine {
     #[serde(rename = "type")]
-    line_type: String,
+    line_type: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     old_num: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]

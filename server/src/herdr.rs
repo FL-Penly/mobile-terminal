@@ -32,7 +32,10 @@ struct Connection {
     output: BufReader<ChildStdout>,
 }
 impl Connection {
-    fn start() -> Result<Self> {
+    async fn start() -> Result<Self> {
+        tokio::task::spawn_blocking(Self::launch).await.map_err(err)?
+    }
+    fn launch() -> Result<Self> {
         let launch = |bin: std::ffi::OsString| {
             Command::new(bin)
                 .arg("connect")
@@ -82,11 +85,12 @@ fn response(line: &[u8]) -> Result<Value> {
     }
     Ok(v["result"].take())
 }
-/// A server owns one serial control connection. Attachments and event streams
-/// have their own connections so a slow reader cannot delay terminal input.
+/// Each connection has one outstanding RPC. Large history reads have their own
+/// serial connection so a slow copy request does not queue unrelated controls.
 #[derive(Clone, Default)]
 pub struct Core {
     control: Arc<Mutex<Option<Connection>>>,
+    history: Arc<Mutex<Option<Connection>>>,
 }
 impl Core {
     pub async fn request(&self, method: &str, params: Value) -> Result<Value> {
@@ -97,12 +101,17 @@ impl Core {
             return Err("remote machines are not served".into());
         }
         tokio::time::timeout(Duration::from_secs(10), async {
-            let mut slot = self.control.lock().await;
+            let connection = if method == "terminal.read" {
+                &self.history
+            } else {
+                &self.control
+            };
+            let mut slot = connection.lock().await;
             // Taking the connection also makes cancellation safe: a late reply
             // can never be mistaken for the next request's response.
             let mut connection = match slot.take() {
                 Some(c) => c,
-                None => Connection::start()?,
+                None => Connection::start().await?,
             };
             let reply = connection.line(method, params).await?;
             *slot = Some(connection);
@@ -123,7 +132,7 @@ pub struct EventSubscription {
 }
 impl EventSubscription {
     pub async fn connect() -> Result<Self> {
-        let mut connection = Connection::start()?;
+        let mut connection = Connection::start().await?;
         connection.line("events.subscribe", json!({})).await?;
         Ok(Self { connection })
     }
@@ -239,7 +248,7 @@ pub struct TerminalController(Child, TerminalReader, TerminalWriter);
 impl TerminalController {
     pub async fn spawn(address: &str, cols: u16, rows: u16) -> Result<Self> {
         check_address(address)?;
-        let mut c = Connection::start()?;
+        let mut c = Connection::start().await?;
         c.line("hello", json!({"framed":true})).await?;
         let rpc = json!({"jsonrpc":"2.0","id":1,"method":"terminal.attach","params":{"terminal":address,"cols":cols.max(1),"rows":rows.max(1),"history":2000}});
         write_frame(&mut c.input, 0, 0, rpc.to_string().as_bytes()).await?;

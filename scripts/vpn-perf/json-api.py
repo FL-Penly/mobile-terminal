@@ -48,9 +48,11 @@ def measure(port, route):
         encoding = response.headers.get("Content-Encoding", "identity")
         assert encoding in ("gzip", "identity")
         data = gzip.decompress(wire) if encoding == "gzip" else wire
-        return json.loads(data), {
+        obj = json.loads(data)
+        canonical = json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()
+        return obj, {
             "ms": round(elapsed, 3), "encoding": encoding, "wire": len(wire),
-            "raw": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+            "raw": len(data), "json_sha256": hashlib.sha256(canonical).hexdigest(),
         }
     finally:
         conn.close()
@@ -94,7 +96,7 @@ def main():
                         assert len(obj["files"]) == 1
                     else:
                         assert len(obj["lines"]) == 1000
-                    assert digests.setdefault(name, sample["sha256"]) == sample["sha256"]
+                    assert digests.setdefault(name, sample["json_sha256"]) == sample["json_sha256"]
                     rows.append({"round": i, "port": port, "name": name, **sample})
                     (results / "api.json").write_text(json.dumps(rows, indent=2))
     finally:
