@@ -673,13 +673,12 @@ function toGroup(value, idx) {
 function normalize(raw) {
   const data = isRecord(raw) ? raw : {};
   const commands = Array.isArray(data.commands) ? data.commands : [];
-  const legacyPresets = toPresets(data.presets);
   const groups = Array.isArray(data.presetGroups)
     ? data.presetGroups.map(toGroup).filter(Boolean)
     : [];
   const presetGroups = groups.length > 0
     ? groups
-    : [{ id: DEFAULT_GROUP_ID, label: '默认', presets: legacyPresets }];
+    : [{ id: DEFAULT_GROUP_ID, label: '默认', presets: toPresets(data.presets) }];
   const requestedActive = typeof data.activePresetGroupId === 'string'
     ? data.activePresetGroupId
     : presetGroups[0].id;
@@ -749,7 +748,8 @@ function ensureSelection() {
 async function load() {
   setStatus('加载中...');
   try {
-    const res = await fetch(API, { cache: 'no-store' });
+    const res = await fetch(API + '?view=grouped', { cache: 'no-store' });
+    if (!res.ok) throw new Error('bad status');
     const data = await res.json();
     config = normalize(data);
     selectedGroupId = config.activePresetGroupId;

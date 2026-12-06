@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { requestSignal } from '../utils/network-quality'
+import { requestSignal, requestTimeout } from '../utils/network-quality'
 
 export interface UserCommand {
   label: string
@@ -108,9 +108,8 @@ export const normalizeUserConfig = (value: unknown): UserConfig => {
 
   const hasCommands = Array.isArray(value.commands)
   const commands = readCommands(value.commands)
-  const legacyPresets = readPresets(value.presets)
   const loadedGroups = readPresetGroups(value.presetGroups)
-  const presetGroups = loadedGroups.length > 0 ? loadedGroups : [defaultPresetGroup(legacyPresets)]
+  const presetGroups = loadedGroups.length > 0 ? loadedGroups : [defaultPresetGroup(readPresets(value.presets))]
   const activeFromConfig = readString(value, 'activePresetGroupId', presetGroups[0]?.id ?? DEFAULT_GROUP_ID)
   const activePresetGroupId = presetGroups.some(group => group.id === activeFromConfig)
     ? activeFromConfig
@@ -133,24 +132,93 @@ const serializeUserConfig = (config: UserConfig): UserConfig => {
   }
 }
 
+// Only a live document retains the validated response. Each load still checks
+// the server, including after a pane switch or an external edit to the file.
+let lastConfig: { etag: string; config: UserConfig } | undefined
+let acceptsGzip = false
+const commandsPatch = 'application/vnd.vibeterm.commands+json'
+let acceptsCommandsPatch = false
+
 export async function loadUserConfig(): Promise<UserConfig> {
-  const res = await fetch('/api/user-config', { signal: requestSignal(3000), cache: 'no-store' })
-  if (!res.ok || !res.headers.get('content-type')?.includes('application/json')) {
-    throw new Error(`Config load failed: HTTP ${res.status}`)
+  const previous = lastConfig
+  const controller = new AbortController()
+  const timeout = requestTimeout(3000)
+  const abort = () => controller.abort()
+  let timer = setTimeout(abort, timeout)
+  try {
+    const res = await fetch('/api/user-config?view=grouped', {
+      signal: controller.signal,
+      cache: 'no-store',
+      headers: previous ? { 'If-None-Match': previous.etag } : undefined,
+    })
+    acceptsCommandsPatch = res.headers.get('accept-patch') === commandsPatch
+    acceptsGzip = (res.headers.get('accept-encoding') ?? '').split(',').some(value => value.trim() === 'gzip')
+    if (res.status === 304 && previous) return previous.config
+    if (!res.ok || !res.headers.get('content-type')?.includes('application/json') || !res.body) {
+      throw new Error(`Config load failed: HTTP ${res.status}`)
+    }
+    // A large prompt library can take many seconds on a mobile link. Time
+    // out a stalled transfer while permitting one that is still making progress.
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    const chunks: string[] = []
+    while (true) {
+      clearTimeout(timer)
+      timer = setTimeout(abort, timeout)
+      const { value, done } = await reader.read()
+      if (done) break
+      chunks.push(decoder.decode(value, { stream: true }))
+    }
+    chunks.push(decoder.decode())
+    const data: unknown = JSON.parse(chunks.join(''))
+    if (!isRecord(data)) throw new Error('Invalid user configuration')
+    const config = normalizeUserConfig(data)
+    const etag = res.headers.get('etag')
+    lastConfig = etag ? { etag, config } : undefined
+    return config
+  } finally {
+    clearTimeout(timer)
   }
-  const data: unknown = await res.json()
-  if (!isRecord(data)) throw new Error('Invalid user configuration')
-  return normalizeUserConfig(data)
 }
 
-export async function saveUserConfig(config: UserConfig): Promise<void> {
+export async function saveUserConfig(config: UserConfig, previous?: UserConfig): Promise<void> {
+  const commandsOnly = acceptsCommandsPatch && previous && previous.commands !== config.commands
+    && previous.presetGroups === config.presetGroups && previous.presets === config.presets
+    && previous.activePresetGroupId === config.activePresetGroupId
+  const json = JSON.stringify(commandsOnly ? { commands: config.commands } : serializeUserConfig(config))
+  let body: string | Blob = json
+  const headers: Record<string, string> = { 'Content-Type': commandsOnly ? commandsPatch : 'application/json' }
+  const plain = new Blob([json])
+  if (acceptsGzip && plain.size >= 4096 && typeof CompressionStream === 'function') {
+    try {
+      const compressed = await new Response(plain.stream().pipeThrough(new CompressionStream('gzip'))).blob()
+      if (compressed.size < plain.size) {
+        body = compressed
+        headers['Content-Encoding'] = 'gzip'
+      }
+    } catch {
+      // Some embedded browsers expose CompressionStream without a usable Blob stream.
+      acceptsGzip = false
+    }
+  }
+  // Fetch does not expose upload progress. Allow for the bytes actually sent
+  // on a slow uplink; keep the short deadline for small edits.
+  const bytes = typeof body === 'string' ? plain.size : body.size
+  const uploadMs = bytes >= 4096 ? Math.ceil(bytes / 8192 * 1000) : 0
   const res = await fetch('/api/user-config', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(serializeUserConfig(config)),
-    signal: requestSignal(3000),
+    method: commandsOnly ? 'PATCH' : 'POST', headers, body, signal: requestSignal(3000 + uploadMs),
   })
-  if (!res.ok) throw new Error(`Config save failed: HTTP ${res.status}`)
+  if (!res.ok) {
+    if (commandsOnly && (res.status === 405 || res.status === 415)) {
+      // An older service can replace the one that advertised PATCH. It
+      // explicitly rejected this method/encoding, so no edit has been applied.
+      acceptsCommandsPatch = false
+      acceptsGzip = false
+      return saveUserConfig(config)
+    }
+    if (res.status === 400 || res.status === 415) acceptsGzip = false
+    throw new Error(`Config save failed: HTTP ${res.status}`)
+  }
 }
 
 interface SettingsModalProps {

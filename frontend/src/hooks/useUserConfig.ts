@@ -8,6 +8,7 @@ export const useUserConfig = () => {
   const [ready, setReady] = useState(false)
   const [status, setStatus] = useState('正在加载模板…')
   const readyRef = useRef(false)
+  const confirmed = useRef<UserConfig>()
   const desired = useRef<UserConfig | null>(null)
   const saving = useRef(false)
   const mounted = useRef(false)
@@ -20,7 +21,11 @@ export const useUserConfig = () => {
       while (desired.current && mounted.current) {
         const next = desired.current
         setStatus('正在保存模板…')
-        await saveUserConfig(next)
+        const previous = confirmed.current
+        if (previous && (previous.presetGroups !== next.presetGroups || previous.presets !== next.presets
+          || previous.activePresetGroupId !== next.activePresetGroupId)) confirmed.current = undefined
+        await saveUserConfig(next, previous)
+        confirmed.current = next
         if (desired.current === next) desired.current = null
       }
       if (mounted.current) setStatus('')
@@ -42,6 +47,7 @@ export const useUserConfig = () => {
       try {
         const loaded = await loadUserConfig()
         if (cancelled) return
+        confirmed.current = loaded
         readyRef.current = true
         setConfig(loaded)
         setReady(true)

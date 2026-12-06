@@ -508,3 +508,141 @@ async fn prebuilt_gzip_serves_exact_bytes_and_rejects_an_obsolete_sidecar() {
     GzDecoder::new(body.as_ref()).read_to_string(&mut text).unwrap();
     assert_eq!(text, updated);
 }
+
+#[tokio::test]
+#[serial]
+async fn config_validators_track_disk_and_view_and_keep_legacy_lists() {
+    let home = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::set(&[("HOME", home.path().to_str().unwrap())]);
+    let path = home.path().join(".vibeterm.json");
+    let route = "/api/user-config?view=grouped";
+    let app = test_app();
+    let groups = json!([{"id":"group","presets":[{"label":"new","text":"正文"}]}]);
+    std::fs::write(
+        &path,
+        json!({"presetGroups":groups,"presets":["legacy"],"custom":42}).to_string(),
+    )
+    .unwrap();
+    let grouped = send_get(app.clone(), route).await;
+    let tag = grouped.headers()["etag"].to_str().unwrap().to_owned();
+    assert_eq!(grouped.headers()["cache-control"], "no-store");
+    assert_eq!(
+        body_json(grouped).await,
+        json!({"presetGroups":groups,"custom":42})
+    );
+    let headers = [("If-None-Match", tag.as_str())];
+    assert_eq!(
+        static_request(app.clone(), route, &headers).await.status(),
+        304
+    );
+    let full = static_request(app.clone(), "/api/user-config", &headers).await;
+    assert_eq!(full.status(), 200);
+    assert_eq!(body_json(full).await["presets"], json!(["legacy"]));
+    for group_value in [json!([]), json!([null]), json!(null)] {
+        let legacy = json!({"presetGroups":group_value,"presets":["retained"]});
+        std::fs::write(&path, legacy.to_string()).unwrap();
+        let changed = static_request(app.clone(), route, &headers).await;
+        assert_eq!(changed.status(), 200);
+        assert_eq!(body_json(changed).await, legacy);
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn compressed_config_writes_validate_and_limit_the_decoded_body() {
+    use axum::{body::Body, http::Request};
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::Write;
+    use tower::ServiceExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::set(&[("HOME", home.path().to_str().unwrap())]);
+    let path = home.path().join(".vibeterm.json");
+    let app = test_app();
+    let post = |bytes: Vec<u8>| {
+        app.clone().oneshot(
+            Request::post("/api/user-config")
+                .header("content-type", "application/json")
+                .header("content-encoding", "gzip")
+                .body(Body::from(bytes))
+                .unwrap(),
+        )
+    };
+    let gzip = |data: &[u8]| {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    };
+    let json = serde_json::to_vec(&json!({"prompts":"模板\n".repeat(900)})).unwrap();
+    assert_eq!(post(gzip(&json)).await.unwrap().status(), 200);
+    assert_eq!(
+        static_request(
+            app.clone(),
+            "/api/user-config",
+            &[("accept-encoding", "gzip")]
+        )
+        .await
+        .headers()["content-encoding"],
+        "gzip"
+    );
+    for data in [
+        gzip(b"[]"),
+        b"invalid gzip".to_vec(),
+        gzip(&vec![b' '; 2 * 1024 * 1024 + 1]),
+    ] {
+        assert!(!post(data).await.unwrap().status().is_success());
+        assert_eq!(std::fs::read(&path).unwrap(), json);
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn config_commands_patch_preserves_current_disk_fields_and_rejects_invalid_changes() {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::set(&[("HOME", home.path().to_str().unwrap())]);
+    let path = home.path().join(".vibeterm.json");
+    let app = test_app();
+    let response = send_get(app.clone(), "/api/user-config?view=grouped").await;
+    let media = response.headers()["accept-patch"].to_str().unwrap();
+    let patch = |media: &str, data: &'static str| {
+        app.clone().oneshot(
+            Request::patch("/api/user-config")
+                .header("content-type", media)
+                .body(Body::from(data))
+                .unwrap(),
+        )
+    };
+    let data = r#"{"commands":[{"cmd":"pwd"}]}"#;
+    std::fs::write(
+        &path,
+        r#"{"presetGroups":[{"id":"external"}],"large":1234567890123456789012345}"#,
+    )
+    .unwrap();
+    assert_eq!(patch(media, data).await.unwrap().status(), 200);
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("1234567890123456789012345"));
+    let value: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(value["commands"], json!([{"cmd":"pwd"}]));
+    assert_eq!(value["presetGroups"], json!([{"id":"external"}]));
+    assert_eq!(patch("application/json", data).await.unwrap().status(), 415);
+    for invalid in [
+        r#"{"commands":[],"presets":[]}"#,
+        r#"{}"#,
+        r#"{"commands":null}"#,
+    ] {
+        assert_eq!(patch(media, invalid).await.unwrap().status(), 400);
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+    for invalid in ["null", "[]", "{"] {
+        std::fs::write(&path, invalid).unwrap();
+        assert_eq!(
+            send_get(app.clone(), "/api/user-config").await.status(),
+            500
+        );
+        assert_eq!(patch(media, data).await.unwrap().status(), 500);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+    }
+}

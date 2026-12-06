@@ -213,7 +213,7 @@ fn build_router_with_cache(state: AppState, static_cache: static_cache::StaticCa
 
     let cors = CorsLayer::new()
         .allow_origin(tower_http::cors::Any)
-        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::OPTIONS])
         .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION]);
 
     Router::new()
@@ -232,6 +232,14 @@ fn build_router_with_cache(state: AppState, static_cache: static_cache::StaticCa
         .route("/api/herdr/page-up", get(api_herdr_page_up))
         .route("/api/herdr/capture-pane", get(api_herdr_capture_pane))
         .route("/api/herdr/transcript", get(api_herdr_transcript))
+        .route(
+            "/api/user-config",
+            get(api_get_user_config).merge(
+                post(api_set_user_config)
+                    .patch(api_patch_commands)
+                    .layer(tower_http::decompression::RequestDecompressionLayer::new()),
+            ),
+        )
         .route_layer(
             CompressionLayer::new()
                 .quality(CompressionLevel::Fastest)
@@ -276,10 +284,6 @@ fn build_router_with_cache(state: AppState, static_cache: static_cache::StaticCa
         .route("/api/goal-dump", post(api_goal_dump))
         .route("/api/upload", post(api_upload_file))
         .route("/api/upload-image", post(api_upload_file))
-        .route(
-            "/api/user-config",
-            get(api_get_user_config).post(api_set_user_config),
-        )
         // Static file serving — catch-all for frontend
         .fallback_service(
             any(move |req: Request| serve_static(req, static_dir.clone(), static_cache.clone()))
@@ -452,6 +456,18 @@ async fn serve_static(req: Request, static_dir: PathBuf, cache: static_cache::St
     }
 }
 
+fn matches_etag(headers: &axum::http::HeaderMap, etag: &str) -> bool {
+    headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|value| {
+            let tag = value.trim();
+            tag == "*" || tag.trim_start_matches("W/") == etag.trim_start_matches("W/")
+        })
+}
+
 async fn serve_file(
     path: &Path,
     metadata: &std::fs::Metadata,
@@ -464,16 +480,7 @@ async fn serve_file(
         (header::ETAG, etag.as_str()),
         (header::VARY, "accept-encoding"),
     ];
-    let matches = headers
-        .get_all(header::IF_NONE_MATCH)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .any(|value| {
-            let tag = value.trim();
-            tag == "*" || tag.trim_start_matches("W/") == etag.trim_start_matches("W/")
-        });
-    if matches {
+    if matches_etag(headers, &etag) {
         return (StatusCode::NOT_MODIFIED, cache_headers).into_response();
     }
     let compressible = matches!(
@@ -4223,58 +4230,180 @@ async fn api_events(
         .into_response()
 }
 
-// ─── GET/POST /api/user-config ─────────────────────────────────────────────
+// ─── GET/POST/PATCH /api/user-config ─────────────────────────────────────────────
 
 fn user_config_path() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     PathBuf::from(home).join(".vibeterm.json")
 }
 
-async fn api_get_user_config() -> Response {
-    read_user_config(user_config_path()).await
+#[derive(Deserialize)]
+struct ConfigQuery {
+    view: Option<String>,
 }
 
-async fn read_user_config(path: PathBuf) -> Response {
-    match tokio::fs::read_to_string(path).await {
-        Ok(content) => match serde_json::from_str::<serde_json::Value>(&content) {
-            Ok(value) if value.is_object() => {
-                ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
-            }
-            _ => json_error(
-                "invalid_config",
-                "User configuration is not a JSON object",
+async fn api_get_user_config(
+    Query(query): Query<ConfigQuery>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let grouped = query.view.as_deref() == Some("grouped");
+    tokio::task::spawn_blocking(move || read_user_config(user_config_path(), grouped, &headers))
+        .await
+        .unwrap_or_else(|error| {
+            json_error(
+                "read_failed",
+                &error.to_string(),
                 StatusCode::INTERNAL_SERVER_ERROR,
-            ),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(serde_json::json!({})),
-        )
-            .into_response(),
-        Err(error) => json_error(
-            "read_failed",
-            &error.to_string(),
+            )
+        })
+}
+
+type ConfigObject<'a> = std::collections::BTreeMap<String, &'a serde_json::value::RawValue>;
+const COMMANDS_PATCH: &str = "application/vnd.vibeterm.commands+json";
+static CONFIG_WRITE: Mutex<()> = Mutex::new(());
+
+fn config_contents(path: &Path) -> Result<String, ApiError> {
+    match std::fs::read_to_string(path) {
+        Ok(content) => Ok(content),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok("{}".into()),
+        Err(error) => Err((
             StatusCode::INTERNAL_SERVER_ERROR,
-        ),
+            "read_failed".into(),
+            error.to_string(),
+        )),
     }
+}
+
+fn parse_config_object(content: &str) -> Result<ConfigObject<'_>, ApiError> {
+    serde_json::from_str(content).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "invalid_config".into(),
+            "User configuration is not a JSON object".into(),
+        )
+    })
+}
+
+fn read_user_config(path: PathBuf, grouped: bool, headers: &axum::http::HeaderMap) -> Response {
+    use sha2::{Digest, Sha256};
+    let content = match config_contents(&path) {
+        Ok(content) => content,
+        Err((status, code, msg)) => return json_error(&code, &msg, status),
+    };
+    let view = if grouped { "grouped" } else { "full" };
+    let etag = format!("W/\"{view}-{:x}\"", Sha256::digest(content.as_bytes()));
+    let response_headers = [
+        (header::CACHE_CONTROL, "no-store"),
+        (header::ETAG, etag.as_str()),
+        (header::ACCEPT_ENCODING, "gzip, identity"),
+        (
+            header::HeaderName::from_static("accept-patch"),
+            COMMANDS_PATCH,
+        ),
+        (header::VARY, "accept-encoding"),
+    ];
+    if matches_etag(headers, &etag) {
+        return (StatusCode::NOT_MODIFIED, response_headers).into_response();
+    }
+    let mut object = match parse_config_object(&content) {
+        Ok(object) => object,
+        Err((status, code, msg)) => return json_error(&code, &msg, status),
+    };
+    if grouped && object.contains_key("presets") {
+        // Both grouped clients use the legacy list only when no group is an object.
+        if object
+            .get("presetGroups")
+            .and_then(|v| serde_json::from_str::<Vec<&serde_json::value::RawValue>>(v.get()).ok())
+            .is_some_and(|groups| groups.iter().any(|group| group.get().starts_with('{')))
+        {
+            object.remove("presets");
+        }
+    }
+    (response_headers, Json(object)).into_response()
 }
 
 async fn api_set_user_config(body: axum::body::Bytes) -> Response {
-    write_user_config(user_config_path(), body).await
+    write_user_config(user_config_path(), body, false).await
 }
 
-async fn write_user_config(path: PathBuf, body: axum::body::Bytes) -> Response {
-    match serde_json::from_slice::<serde_json::Value>(&body) {
-        Ok(value) if value.is_object() => {}
-        _ => {
-            return json_error(
-                "invalid_config",
-                "User configuration must be a JSON object",
-                StatusCode::BAD_REQUEST,
-            )
-        }
+async fn api_patch_commands(headers: axum::http::HeaderMap, body: axum::body::Bytes) -> Response {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .unwrap_or("");
+    if !content_type.trim().eq_ignore_ascii_case(COMMANDS_PATCH) {
+        return json_error(
+            "unsupported_patch",
+            "Expected a commands patch",
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        );
     }
-    match tokio::task::spawn_blocking(move || atomic_write(&path, &body)).await {
+    write_user_config(user_config_path(), body, true).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommandsPatch {
+    commands: Vec<serde_json::Value>,
+}
+
+async fn write_user_config(
+    path: PathBuf,
+    body: axum::body::Bytes,
+    commands_only: bool,
+) -> Response {
+    match tokio::task::spawn_blocking(move || {
+        let _writer = CONFIG_WRITE.lock().map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "write_failed".into(),
+                "Configuration lock unavailable".into(),
+            )
+        })?;
+        if commands_only {
+            let patch: CommandsPatch = serde_json::from_slice(&body).map_err(|error| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    "invalid_commands".into(),
+                    error.to_string(),
+                )
+            })?;
+            let content = config_contents(&path)?;
+            // Copy unrelated JSON values verbatim, including opaque extensions
+            // with numbers that cannot be represented exactly as f64.
+            let mut config = parse_config_object(&content)?;
+            let commands = serde_json::value::to_raw_value(&patch.commands).map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "write_failed".into(),
+                    error.to_string(),
+                )
+            })?;
+            config.insert("commands".into(), &commands);
+            let data = serde_json::to_vec(&config).map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "write_failed".into(),
+                    error.to_string(),
+                )
+            })?;
+            return atomic_write(&path, &data);
+        }
+        if !matches!(
+            serde_json::from_slice(&body),
+            Ok(serde_json::Value::Object(_))
+        ) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "invalid_config".into(),
+                "User configuration must be a JSON object".into(),
+            ));
+        }
+        atomic_write(&path, &body)
+    })
+    .await
+    {
         Ok(Ok(())) => Json(serde_json::json!({ "success": true })).into_response(),
         Ok(Err((status, code, message))) => json_error(&code, &message, status),
         Err(error) => json_error(
@@ -6327,34 +6456,34 @@ mod user_config_tests {
         let path = dir.join("config.json");
         let _ = std::fs::remove_file(&path);
         assert_eq!(
-            read_user_config(path.clone()).await.status(),
+            read_user_config(path.clone(), false, &Default::default()).status(),
             StatusCode::OK
         );
         let saved = br#"{"presetGroups":[{"id":"a","label":"test","presets":[]}]}"#;
         assert_eq!(
-            write_user_config(path.clone(), saved.as_slice().into())
+            write_user_config(path.clone(), saved.as_slice().into(), false)
                 .await
                 .status(),
             StatusCode::OK
         );
         for invalid in [b"{".as_slice(), b"[]", b"null"] {
             assert_eq!(
-                write_user_config(path.clone(), invalid.to_vec().into())
+                write_user_config(path.clone(), invalid.to_vec().into(), false)
                     .await
                     .status(),
                 StatusCode::BAD_REQUEST
             );
             assert_eq!(std::fs::read(&path).unwrap(), saved);
         }
-        let response = read_user_config(path.clone()).await;
+        let response = read_user_config(path.clone(), false, &Default::default());
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         std::fs::write(&path, b"{").unwrap();
         assert_eq!(
-            read_user_config(path).await.status(),
+            read_user_config(path, false, &Default::default()).status(),
             StatusCode::INTERNAL_SERVER_ERROR
         );
         assert_eq!(
-            read_user_config(dir.clone()).await.status(),
+            read_user_config(dir.clone(), false, &Default::default()).status(),
             StatusCode::INTERNAL_SERVER_ERROR
         );
         std::fs::remove_dir_all(dir).unwrap();
