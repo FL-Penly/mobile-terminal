@@ -32,6 +32,10 @@ export function bundleXterm() {
         },
         alias: Object.fromEntries(['browser', 'common', 'vs'].map(name => [name, `${packages}/xterm/src/${name}`])),
         tsconfigRaw: { compilerOptions: { experimentalDecorators: true, useDefineForClassFields: false } },
+        // The addons are in the same compilation. Keep the two internals used
+        // by xterm-zerolag-input's cell measurement outside this bundle.
+        mangleProps: /^_[a-zA-Z]/,
+        reserveProps: /^_(core|renderService)$/,
         target: 'esnext',
         bundle: true,
         format: 'esm',

@@ -16,6 +16,7 @@ p.add_argument("log")
 p.add_argument("--history", type=int, default=2200)
 p.add_argument("--burst", type=int, default=1)
 p.add_argument("--limit", type=int, default=0)
+p.add_argument("--label", default="")
 p.add_argument("--alt", action="store_true")
 args = p.parse_args()
 log = open(args.log, "w", buffering=1)
@@ -48,7 +49,7 @@ try:
         print(line(i))
     if args.alt:
         sys.stdout.write("\x1b[?1049h\x1b[2J\x1b[H")
-    print("LAB READY", flush=True)
+    print(("LAB READY " + args.label).rstrip(), flush=True)
     i = 0
     while True:
         if select.select([0], [], [], 0.01 if busy else 1)[0]:

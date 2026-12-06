@@ -50,7 +50,7 @@ For detailed setup instructions (per-platform install commands, troubleshooting)
 
 ## Herdr on this host
 
-Open the session sidebar and select Herdr. Each Web Terminal serves its own machine.
+Open the session sidebar and select Herdr. Each Web Terminal serves its own machine. When you select a pane from the plain HTTP home page, you can bookmark or share the resulting `/#mux=herdr&pane=…` link. Opening another such link in the same tab switches panes without downloading the page again, including in Safari. Existing `/?mux=herdr&pane=…` links still open the requested pane.
 A Mac installation shows the Mac's spaces; a devbox installation shows devbox's.
 The service reads its local core's `herdr-app` layout document. A desktop window can
 be closed while a phone lists, opens or rearranges tabs. Set `HERDR_CORE_BIN` to

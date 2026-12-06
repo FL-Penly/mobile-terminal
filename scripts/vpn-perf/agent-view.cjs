@@ -6,8 +6,11 @@ const { execFileSync } = require('node:child_process')
     executablePath: '/opt/google/chrome/chrome',
     args: ['--no-sandbox', '--disable-webgl', '--disable-gpu'],
   })
-  const url = process.argv[2],
-    pane = new URL(url).searchParams.get('pane')
+  const url = process.argv[2]
+  const location = new URL(url)
+  const params = location.searchParams.has('mux') || location.searchParams.has('pane')
+    ? location.searchParams : new URLSearchParams(location.hash.slice(1))
+  const pane = params.get('pane')
   const core = () =>
     JSON.parse(execFileSync('hc', ['get', pane], { encoding: 'utf8' }))
   try {

@@ -7,6 +7,7 @@ import {
 import { AttachCache } from '../utils/attach-cache'
 import type { EncodedKey, TerminalKeystroke } from '../utils/terminal-keys'
 import { findHerdrFallbackPane, isMissingHerdrPaneReason } from '../utils/terminal-api'
+import { paneFromLocation, updatePaneLocation } from '../utils/terminal-location'
 import { markStartup } from '../utils/startup-timing'
 import {
   adaptiveConnectTimeout, adaptiveLivenessTimeout, isProbeTrustworthy, recordRttLowerBound, recordRttSample, requestSignal,
@@ -109,9 +110,8 @@ interface TerminalTarget {
 }
 
 const readTerminalTarget = (): TerminalTarget => {
-  const params = new URLSearchParams(window.location.search)
-  const paneId = params.get('pane')
-  return params.get('mux') === 'herdr' && paneId
+  const paneId = paneFromLocation(new URL(window.location.href))
+  return paneId
     ? { mux: 'herdr', paneId }
     : { mux: 'tmux', paneId: null }
 }
@@ -582,12 +582,7 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setTarget(nextTarget)
 
       const url = new URL(window.location.href)
-      url.searchParams.delete('mux')
-      url.searchParams.delete('pane')
-      if (nextTarget.mux === 'herdr') {
-        url.searchParams.set('mux', 'herdr')
-        url.searchParams.set('pane', nextTarget.paneId ?? '')
-      }
+      updatePaneLocation(url, nextTarget.paneId, url.protocol === 'http:' && window.isSecureContext === false)
       window.history.replaceState(window.history.state, '', url)
 
       replaceConnection(nextTarget, false)

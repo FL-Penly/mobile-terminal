@@ -253,6 +253,19 @@ describe('TerminalContext', () => {
     expect(window.location.search).toBe('?mux=herdr&pane=w9%3Ap100')
   })
 
+  it('writes shareable fragment links when selecting a pane from the HTTP home page', () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('WebSocket', MockWebSocket)
+    vi.stubGlobal('isSecureContext', false)
+    render(<TerminalProvider><ContextCapture /></TerminalProvider>)
+
+    act(() => getContext().switchTerminal('herdr', 'w9:p2'))
+    act(() => vi.advanceTimersByTime(70))
+    expect(window.location.search).toBe('')
+    expect(window.location.hash).toBe('#mux=herdr&pane=w9%3Ap2')
+    expect(MockWebSocket.instances[1].url).toMatch(/\/ws\?mux=herdr&pane=w9%3Ap2$/)
+  })
+
   it('keeps a herdr controller on window blur while the page remains visible', () => {
     window.history.replaceState({}, '', '/?mux=herdr&pane=w4%3Ap1')
     vi.stubGlobal('WebSocket', MockWebSocket)

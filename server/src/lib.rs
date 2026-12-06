@@ -35,7 +35,10 @@ use std::{
 
 use tokio::sync::{broadcast, mpsc};
 
-use tower_http::{compression::CompressionLayer, cors::CorsLayer};
+use tower_http::{
+    compression::{predicate::SizeAbove, CompressionLayer, CompressionLevel},
+    cors::CorsLayer,
+};
 
 mod attach_cache;
 mod herdr;
@@ -209,48 +212,54 @@ fn build_router_with_cache(state: AppState, static_cache: static_cache::StaticCa
         .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION]);
 
     Router::new()
+        // These finite JSON responses can contain complete diffs, histories or pane lists.
+        .route("/api/diff", get(api_diff))
+        .route("/api/git/branches", get(api_git_branches))
+        .route("/api/git/status", get(api_git_status))
+        .route("/api/git/log", get(api_git_log))
+        .route("/api/git/commit-diff", get(api_git_commit_diff))
+        .route("/api/git/file-diff", get(api_git_file_diff))
+        .route("/api/git/batch-file-diff", post(api_git_batch_file_diff))
+        .route("/api/tmux/list", get(api_tmux_list))
+        .route("/api/tmux/page-up", get(api_tmux_page_up))
+        .route("/api/tmux/capture-pane", get(api_tmux_capture_pane))
+        .route("/api/herdr/list", get(api_herdr_list))
+        .route("/api/herdr/page-up", get(api_herdr_page_up))
+        .route("/api/herdr/capture-pane", get(api_herdr_capture_pane))
+        .route("/api/herdr/transcript", get(api_herdr_transcript))
+        .route_layer(
+            CompressionLayer::new()
+                .quality(CompressionLevel::Fastest)
+                .compress_when(SizeAbove::new(1024)),
+        )
         // WebSocket terminal
         .route("/ws", any(ws_handler))
         // API endpoints
         .route("/api/health", get(api_health))
         .route("/api/client-tty", get(api_client_tty))
         .route("/api/cwd", get(api_cwd))
-        .route("/api/diff", get(api_diff))
-        .route("/api/git/branches", get(api_git_branches))
         .route("/api/git/checkout", get(api_git_checkout))
-        .route("/api/git/status", get(api_git_status))
         .route("/api/git/stage", post(api_git_stage))
         .route("/api/git/unstage", post(api_git_unstage))
         .route("/api/git/discard", post(api_git_discard))
         .route("/api/git/commit", post(api_git_commit))
-        .route("/api/git/log", get(api_git_log))
-        .route("/api/git/commit-diff", get(api_git_commit_diff))
-        .route("/api/git/file-diff", get(api_git_file_diff))
-        .route("/api/git/batch-file-diff", post(api_git_batch_file_diff))
         .route("/api/git/stage-hunk", post(api_git_stage_hunk))
         .route("/api/git/discard-hunk", post(api_git_discard_hunk))
-        .route("/api/tmux/list", get(api_tmux_list))
         .route("/api/tmux/switch", get(api_tmux_switch))
         .route("/api/tmux/create", get(api_tmux_create))
         .route("/api/tmux/kill", get(api_tmux_kill))
         .route("/api/tmux/detach", get(api_tmux_detach))
         .route("/api/tmux/quick-shell", get(api_tmux_quick_shell))
         .route("/api/tmux/pane-mode", get(api_tmux_pane_mode))
-        .route("/api/tmux/capture-pane", get(api_tmux_capture_pane))
-        .route("/api/tmux/page-up", get(api_tmux_page_up))
         .route("/api/herdr/long-run", get(api_herdr_long_run))
         .route("/api/herdr/seen", post(api_herdr_seen))
-        .route("/api/herdr/list", get(api_herdr_list))
         .route("/api/herdr/create", get(api_herdr_create))
         .route("/api/herdr/close", get(api_herdr_close))
         .route("/api/herdr/rename", post(api_herdr_rename))
         .route("/api/herdr/move", get(api_herdr_move))
         .route("/api/herdr/quick-shell", get(api_herdr_split))
         .route("/api/herdr/split", post(api_herdr_split))
-        .route("/api/herdr/capture-pane", get(api_herdr_capture_pane))
-        .route("/api/herdr/page-up", get(api_herdr_page_up))
         .route("/api/herdr/paste", post(api_herdr_paste))
-        .route("/api/herdr/transcript", get(api_herdr_transcript))
         .route("/api/events", get(api_events))
         .route("/api/dump-file", post(api_dump_file))
         .route(
@@ -1029,12 +1038,13 @@ async fn handle_terminal(socket: WebSocket, state: AppState, initial: Option<Ter
     let connection_tty_sender = connection_tty.clone();
 
     // ── ADAPTIVE BATCHING: WebSocket sender task ──
-    // Adaptive batching: 4ms idle flush, 32KB cap.
+    // Batch a burst for up to 2 ms. A short reply after an idle period can go immediately.
     let mut sender_task = tokio::spawn(async move {
         let mut buffer = BytesMut::with_capacity(32768);
         let mut encoder = OutputEncoder::new(features.deflate);
         let mut tty_detected = false;
         let mut ping = delayed_interval(PING_INTERVAL);
+        let mut last_output = None::<tokio::time::Instant>;
 
         loop {
             let data = tokio::select! {
@@ -1050,6 +1060,15 @@ async fn handle_terminal(socket: WebSocket, state: AppState, initial: Option<Ter
             };
             match data {
                 Some(bytes) => {
+                    if bytes.len() <= 4 && output_rx.is_empty()
+                        && last_output.is_none_or(|sent| sent.elapsed() >= Duration::from_millis(8))
+                    {
+                        if emit(&mut ws_sender, &mut encoder, &bytes).await.is_err() {
+                            break;
+                        }
+                        last_output = Some(tokio::time::Instant::now());
+                        continue;
+                    }
                     if !tty_detected {
                         if let Ok(text) = std::str::from_utf8(&bytes) {
                             if let Some(pos) = text.find("]7337;") {
@@ -1122,6 +1141,7 @@ async fn handle_terminal(socket: WebSocket, state: AppState, initial: Option<Ter
                             break;
                         }
                         buffer.clear();
+                        last_output = Some(tokio::time::Instant::now());
                     }
                 }
                 None => {

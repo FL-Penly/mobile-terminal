@@ -144,6 +144,34 @@ async fn diff_metadata_matches_full_response_without_transferring_file_contents(
 
 #[tokio::test]
 #[serial]
+async fn gzip_preserves_large_diffs_and_skips_small_metadata() {
+    use axum::{body::Body, http::Request};
+    use http_body_util::BodyExt;
+    use std::io::Read;
+    use tower::ServiceExt;
+
+    let repo = TestRepo::new();
+    repo.write("large.txt", &"terminal output 中文\n".repeat(5000));
+    let app = test_app();
+    let request = |path| Request::get(path)
+        .header("accept-encoding", "gzip")
+        .body(Body::empty()).unwrap();
+    let metadata = app.clone().oneshot(request("/api/diff?metadata_only=true")).await.unwrap();
+    assert_status(&metadata, StatusCode::OK);
+    assert!(!metadata.headers().contains_key("content-encoding"));
+
+    let expected = body_json(send_get(app.clone(), "/api/diff").await).await;
+    let response = app.oneshot(request("/api/diff")).await.unwrap();
+    assert_status(&response, StatusCode::OK);
+    assert_eq!(response.headers()["content-encoding"], "gzip");
+    let compressed = response.into_body().collect().await.unwrap().to_bytes();
+    let mut decoded = Vec::new();
+    flate2::read::GzDecoder::new(&compressed[..]).read_to_end(&mut decoded).unwrap();
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&decoded).unwrap(), expected);
+}
+
+#[tokio::test]
+#[serial]
 async fn diff_endpoint_returns_unstaged_modification() {
     let repo = TestRepo::new();
     repo.write("README.md", "# updated\n");
