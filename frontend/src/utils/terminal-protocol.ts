@@ -14,6 +14,7 @@ const encoder = new TextEncoder()
 
 export type ControlMessage =
   | { type: 'hello'; features: string[]; resume?: string }
+  | { type: 'tmux-restore'; exists: boolean }
   | { type: 'heartbeat' }
   | { type: 'closed'; reason: string; retry: boolean }
   | { type: 'pong'; id: number }
@@ -26,6 +27,9 @@ export const parseControlMessage = (payload: Uint8Array): ControlMessage | null 
   try {
     const value: unknown = JSON.parse(new TextDecoder().decode(payload))
     if (!value || typeof value !== 'object' || !('type' in value)) return null
+    if (value.type === 'tmux-restore' && 'exists' in value && typeof value.exists === 'boolean') {
+      return { type: 'tmux-restore', exists: value.exists }
+    }
     if (value.type === 'heartbeat') return { type: 'heartbeat' }
     if (value.type === 'hello' && 'features' in value && Array.isArray(value.features)
       && value.features.every(feature => typeof feature === 'string')) {

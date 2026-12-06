@@ -16,7 +16,7 @@ printf '\033]7337;%s\033\\' "$__ttyd_tty" 2>/dev/null
 tmux_rt() {
     if [ -n "$RUST_TERMINAL_TMUX_SOCKET" ]; then command tmux -L "$RUST_TERMINAL_TMUX_SOCKET" "$@"; else command tmux "$@"; fi
 }
-if tmux_rt has-session 2>/dev/null; then
+if [ "$5" != no-server ] && { [ -n "$5" ] || tmux_rt has-session 2>/dev/null; }; then
     tmux_rt set -g window-size latest 2>/dev/null
     tmux_rt set -g history-limit 50000 2>/dev/null
     tmux_rt set -g extended-keys always 2>/dev/null
@@ -24,7 +24,10 @@ if tmux_rt has-session 2>/dev/null; then
     tmux_rt set -g allow-passthrough on 2>/dev/null
     tmux_rt bind-key -n S-Enter send-keys -l $'\033[13;2u' 2>/dev/null
     tmux_rt unbind -T root MouseDrag1Pane 2>/dev/null
-    tmux_rt attach
+    case "$5" in
+        '$'*) tmux_rt attach -t "$5" || tmux_rt attach ;;
+        *) tmux_rt attach ;;
+    esac
 fi
 "#;
 
@@ -85,6 +88,7 @@ impl Startup {
         master: &fs::File,
         tty_file: &str,
         cwd_file: &str,
+        restore: &super::TmuxRestore,
     ) -> io::Result<CommandBuilder> {
         let zsh = shell == "zsh" || shell.ends_with("/zsh");
         let bash = shell == "bash" || shell.ends_with("/bash");
@@ -112,6 +116,7 @@ impl Startup {
         cmd.arg(tty_file);
         cmd.arg(dir);
         cmd.arg(shell);
+        cmd.arg(restore.wrapper_arg());
         Ok(cmd)
     }
 }
@@ -153,6 +158,60 @@ mod tests {
     use super::*;
     use portable_pty::{native_pty_system, PtySize};
     use std::io::Read;
+
+    #[test]
+    fn saved_session_is_literal_and_a_vanished_target_falls_back_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmux = dir.path().join("tmux");
+        fs::write(
+            &tmux,
+            r#"#!/bin/sh
+case "$1" in
+  list-sessions|has-session) printf '%s\n' "unexpected:$1" >> "$LOG" ;;
+  attach) printf '%s\n' "attach:$3" >> "$LOG"; [ -z "$3" ] || [ "$3" != "$VANISHED" ] ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
+        let log = dir.path().join("log");
+        for (saved, vanished, expected) in [
+            ("$0", "", "attach:$5\n"),
+            ("中文 space $(touch marker)", "", "attach:$9\n"),
+            ("中文", "", "attach:\n"),
+            ("*", "", "attach:\n"),
+            ("$0:0.1", "", "attach:\n"),
+            ("$0", "$5", "attach:$5\nattach:\n"),
+        ] {
+            fs::write(&log, "").unwrap();
+            let restore = super::super::TmuxRestore::from_listing(
+                saved,
+                Ok("$5 $0\n$9 中文 space $(touch marker)\n".to_owned()),
+            );
+            let output = std::process::Command::new("/bin/sh")
+                .args([
+                    "-c",
+                    WRAPPER,
+                    "rust-terminal",
+                    "/dev/test",
+                    "/dev/null",
+                    "",
+                    "",
+                    restore.wrapper_arg(),
+                ])
+                .current_dir(dir.path())
+                .env_remove("RUST_TERMINAL_TMUX_SOCKET")
+                .env("PATH", dir.path())
+                .env("LOG", &log)
+                .env("VANISHED", vanished)
+                .output()
+                .unwrap();
+            assert_eq!(fs::read_to_string(&log).unwrap(), expected, "{saved}");
+            assert!(output.status.success(), "{saved}");
+            assert!(output.stderr.is_empty(), "{:?}", output.stderr);
+        }
+        assert!(!dir.path().join("marker").exists());
+    }
 
     #[test]
     fn servers_own_separate_startup_files_and_share_them_across_connections() {
@@ -224,6 +283,7 @@ mod tests {
                     &master,
                     tty_file.to_str().unwrap(),
                     cwd.to_str().unwrap(),
+                    &super::super::TmuxRestore::Probe,
                 )
                 .unwrap();
             launch.cwd(home.path());

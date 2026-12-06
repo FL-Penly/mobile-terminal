@@ -83,6 +83,75 @@ describe('TerminalContext', () => {
     expect(ws.send).not.toHaveBeenCalled()
   })
 
+  it.each([false, true])('restores once on a complete tty marker with a compact or legacy list (%s)', async legacy => {
+    const key = 'ttyd_last_tmux_session'
+    const name = 'old + 新'
+    sessionStorage.setItem(key, name)
+    try {
+      vi.useFakeTimers()
+      vi.stubGlobal('WebSocket', MockWebSocket)
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(
+        legacy ? { sessions: [{ name }], currentSession: 'other' } : { sessionExists: true, currentSession: 'other' },
+      )).mockResolvedValueOnce(Response.json({ success: true }))
+      render(<TerminalProvider><ContextCapture /></TerminalProvider>)
+      const ws = MockWebSocket.instances[0]
+      act(() => ws.open())
+      const output = (s: string) => act(() => ws.onmessage?.({ data: new TextEncoder().encode('0' + s).buffer }))
+      output('\x1b]7337;/dev/pts/1')
+      expect(fetchMock).not.toHaveBeenCalled()
+      // A split OSC gets its complete tty from xterm, even when the connection was slow.
+      await act(async () => { await vi.advanceTimersByTimeAsync(3200) })
+      act(() => getContext().setClientTty('/dev/pts/12'))
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      output('\x1b]7337;/dev/pts/12\x07')
+      act(() => getContext().setClientTty('/dev/pts/12'))
+      await act(async () => {})
+      const urls = fetchMock.mock.calls.map(([url]) => new URL(String(url), 'http://localhost'))
+      expect(urls.map(url => url.pathname)).toEqual(['/api/tmux/list', '/api/tmux/switch'])
+      expect(urls.map(url => url.searchParams.get('client_tty'))).toEqual(['/dev/pts/12', '/dev/pts/12'])
+      expect(urls[0].searchParams.get('restore_session')).toBe(name)
+      expect(urls[1].searchParams.get('session')).toBe(name)
+    } finally { sessionStorage.removeItem(key) }
+  })
+
+  it.each([true, false])('uses the server’s direct-attach confirmation without a second lookup (exists=%s)', exists => {
+    const key = 'ttyd_last_tmux_session'
+    sessionStorage.setItem(key, 'saved')
+    try {
+      vi.stubGlobal('WebSocket', MockWebSocket)
+      const fetchMock = vi.spyOn(globalThis, 'fetch')
+      render(<TerminalProvider><ContextCapture /></TerminalProvider>)
+      const ws = MockWebSocket.instances[0]
+      expect(new URL(ws.url).searchParams.get('restore_session')).toBe('saved')
+      act(() => ws.open())
+      const output = (s: string) => act(() => ws.onmessage?.({ data: new TextEncoder().encode(s).buffer }))
+      output('4' + JSON.stringify({ type: 'tmux-restore', exists }))
+      output('0\x1b]7337;/dev/pts/42\x07')
+      expect(sessionStorage.getItem(key)).toBe(exists ? 'saved' : null)
+      expect(getContext().clientTty).toBe('/dev/pts/42')
+      expect(fetchMock).not.toHaveBeenCalled()
+    } finally { sessionStorage.removeItem(key) }
+  })
+
+  it.each([true, false])('ignores a retired connection’s late restore lookup (exists=%s)', async exists => {
+    const key = 'ttyd_last_tmux_session'
+    sessionStorage.setItem(key, 'keep')
+    try {
+      vi.stubGlobal('WebSocket', MockWebSocket)
+      let reply!: (response: Response) => void
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(resolve => { reply = resolve }))
+      render(<TerminalProvider><ContextCapture /></TerminalProvider>)
+      const ws = MockWebSocket.instances[0]
+      act(() => ws.open())
+      act(() => ws.onmessage?.({ data: new TextEncoder().encode('0\x1b]7337;/dev/pts/42\x07').buffer }))
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      act(() => getContext().reconnect())
+      await act(async () => reply(Response.json({ sessionExists: exists, currentSession: 'other' })))
+      expect(sessionStorage.getItem(key)).toBe('keep')
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    } finally { sessionStorage.removeItem(key) }
+  })
+
   it('connects directly to the requested herdr pane', () => {
     window.history.replaceState({}, '', '/?mux=herdr&pane=w4%3Ap1')
     vi.stubGlobal('WebSocket', MockWebSocket)

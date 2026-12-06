@@ -6,7 +6,7 @@ import { TmuxSidebar } from '../TmuxSidebar'
 const sendInput = vi.fn()
 const refresh = vi.fn()
 const switchTerminal = vi.fn()
-const terminalState = { sendInput, switchTerminal, mux: 'tmux' as const, paneId: null }
+const terminalState = { sendInput, switchTerminal, mux: 'tmux' as 'tmux' | 'herdr', paneId: null }
 const serverState = {
   projectGroups: [
     {
@@ -43,6 +43,7 @@ vi.mock('../../contexts/ServerEventsContext', () => ({ useServerEvents: () => se
 describe('TmuxSidebar', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
+    terminalState.mux = 'tmux'
     sendInput.mockReset()
     switchTerminal.mockReset()
     refresh.mockReset()
@@ -133,6 +134,14 @@ describe('TmuxSidebar', () => {
     expect(sessionStorage.getItem('ttyd_last_tmux_session')).toBe('idle')
   })
 
+  it('refreshes a vanished tmux choice without attaching to a similarly named session', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 410 }))
+    render(<TmuxSidebar mobile onClose={vi.fn()} onCollapseDesktop={vi.fn()} />)
+    fireEvent.click(screen.getByText('idle'))
+    await waitFor(() => expect(refresh).toHaveBeenCalled())
+    expect(sendInput).not.toHaveBeenCalled()
+  })
+
   it('restores highlight and uses a safely quoted terminal fallback on switch failure', async () => {
     serverState.projectGroups[0].sessions[0].name = "bad'name"
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'))
@@ -164,7 +173,7 @@ describe('TmuxSidebar', () => {
   const mockHerdr = (list: () => unknown, routes: Record<string, (url: string, init?: RequestInit) => Response | Promise<Response>> = {}) => (
     vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       const url = String(input)
-      if (url === '/api/herdr/list') return Promise.resolve(json(list()))
+      if (url === '/api/herdr/list?view=sidebar') return Promise.resolve(json(list()))
       const route = Object.keys(routes).find(prefix => url.startsWith(prefix))
       if (route) return Promise.resolve(routes[route](url, init))
       if (url === '/api/herdr/long-run') return Promise.resolve(json({ panes: {} }))
@@ -204,12 +213,48 @@ describe('TmuxSidebar', () => {
     ],
   }
 
+  it('retains the tmux sidebar on 304 and retires its validator when switching sources', async () => {
+    terminalState.mux = 'herdr'
+    const makeList = (name: string) => ({ otherSessions: [{ ...serverState.otherSessions[0], name }] })
+    const replies: { tag: string | null; signal?: AbortSignal | null; finish: (value: Response) => void }[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      expect(String(input)).toBe('/api/tmux/list?view=sidebar')
+      return new Promise<Response>(finish => {
+        replies.push({ tag: new Headers(init?.headers).get('If-None-Match'), signal: init?.signal, finish })
+      })
+    })
+    const choose = (name: string) => fireEvent.click(screen.getByRole('tab', { name }))
+    render(<TmuxSidebar mobile onClose={vi.fn()} onCollapseDesktop={vi.fn()} />)
+    choose('tmux')
+    const fresh = (name: string) => Response.json(makeList(name), { headers: { ETag: '"one"' } })
+    await act(async () => { replies[0].finish(fresh('first')) })
+    const row = screen.getByText('first')
+    fireEvent(window, new Event('online'))
+    await act(async () => { replies[1].finish(new Response(null, { status: 503 })) })
+    expect(screen.getByText('tmux discovery unavailable')).toBeInTheDocument()
+    fireEvent(document, new Event('visibilitychange'))
+    await act(async () => { replies[2].finish(new Response(null, { status: 304 })) })
+    expect(screen.getByText('first')).toBe(row)
+    expect(screen.queryByText('tmux discovery unavailable')).toBeNull()
+    fireEvent(window, new Event('online'))
+    choose('Herdr')
+    expect(replies[3].signal?.aborted).toBe(true)
+    choose('tmux')
+    await act(async () => { replies[4].finish(Response.json(makeList('legacy'))) })
+    await act(async () => { replies[3].finish(fresh('stale')) })
+    expect(screen.getByText('legacy')).toBeInTheDocument()
+    fireEvent(window, new Event('online'))
+    expect(replies.map(r => r.tag)).toEqual([null, '"one"', '"one"', '"one"', null, null])
+    await act(async () => { replies[5].finish(Response.json(makeList('updated'))) })
+    expect(screen.getByText('updated')).toBeInTheDocument()
+  })
+
   it('lists Herdr workspaces in Herdr order, tabs as rows, and terminal-only workspaces folded at the bottom', async () => {
     const user = userEvent.setup()
     mockHerdr(() => herdrFleet, { '/api/herdr/long-run': () => json({ panes: { 't18': 600000 } }) })
     await openHerdr(user)
 
-    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/herdr/list', expect.objectContaining({ signal: expect.any(AbortSignal) })))
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/herdr/list?view=sidebar', expect.objectContaining({ signal: expect.any(AbortSignal) })))
     const agentHeads = [await screen.findByText('rust-terminal'), screen.getByText('api')]
     expect(agentHeads[0].compareDocumentPosition(agentHeads[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.getByText('Fix the sidebar')).toBeInTheDocument()
@@ -449,11 +494,15 @@ describe('TmuxSidebar', () => {
     const user = userEvent.setup()
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     let fail = false
-    vi.spyOn(globalThis, 'fetch').mockImplementation(input => Promise.resolve(
-      String(input) === '/api/herdr/list'
-        ? fail ? new Response('unavailable', { status: 503 }) : json(herdrFleet)
-        : json({}),
-    ))
+    const validations: (string | null)[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (String(input) !== '/api/herdr/list?view=sidebar') return json({})
+      const tag = new Headers(init?.headers).get('If-None-Match')
+      validations.push(tag)
+      if (fail) return new Response('unavailable', { status: 503 })
+      if (tag) return new Response(null, { status: 304 })
+      return Response.json(herdrFleet, { headers: { ETag: '"fleet"' } })
+    })
     await openHerdr(user)
     expect(await screen.findByText('rust-terminal')).toBeInTheDocument()
     fail = true
@@ -464,6 +513,7 @@ describe('TmuxSidebar', () => {
     await user.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(screen.queryByText('Herdr 工作区刷新失败')).not.toBeInTheDocument())
     expect(screen.getByText('rust-terminal')).toBeInTheDocument()
+    expect(validations).toEqual([null, '"fleet"', '"fleet"'])
   })
 
 })

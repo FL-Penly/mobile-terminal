@@ -5,7 +5,7 @@ import { HerdrRenameModal, type HerdrRenameTarget } from './HerdrRenameModal'
 import { HerdrTree } from './HerdrTree'
 import { NewSessionModal } from './TmuxManager'
 import { mapHerdrSessions, type HerdrListPayload } from '../utils/herdr-sessions'
-import { createPollThrottle, requestSignal } from '../utils/network-quality'
+import { createPollThrottle, requestSignal, requestTimeout } from '../utils/network-quality'
 import { withTargetChange } from '../utils/terminal-target-change'
 
 const COLLAPSED_GROUPS_KEY = 'tmux_sidebar_collapsed_groups'
@@ -126,30 +126,33 @@ export const TmuxSidebar: React.FC<TmuxSidebarProps> = ({ mobile, onClose, onCol
       .map(item => item.session)
   }
 
-  const discoveryGeneration = useRef(0)
-  const discoveryPending = useRef<number | null>(null)
+  const discoveryTag = useRef<string | null>(null)
+  const discoveryPending = useRef<AbortController | null>(null)
   const loadDiscovery = useCallback(async (targetMux: TerminalMux) => {
-    const generation = discoveryGeneration.current
-    if (discoveryPending.current === generation) return
-    discoveryPending.current = generation
-    setDiscovery(previous => ({
-      ...previous,
-      mux: targetMux,
-      projectGroups: previous.mux === targetMux ? previous.projectGroups : [],
-      otherSessions: previous.mux === targetMux ? previous.otherSessions : [],
-      currentSession: previous.mux === targetMux ? previous.currentSession : null,
-      herdrPayload: previous.mux === targetMux ? previous.herdrPayload : null,
-      loaded: previous.mux === targetMux && previous.loaded,
-      unavailable: previous.mux === targetMux && previous.unavailable,
-    }))
+    if (discoveryPending.current) return
+    const request = new AbortController()
+    discoveryPending.current = request
+    const timeout = window.setTimeout(() => request.abort(), requestTimeout(3000))
+    setDiscovery(previous => previous.mux === targetMux ? previous : {
+      mux: targetMux, projectGroups: [], otherSessions: [], currentSession: null,
+      herdrPayload: null, loaded: false, unavailable: false,
+    })
     try {
-      const response = await fetch(targetMux === 'herdr' ? '/api/herdr/list' : '/api/tmux/list', {
-        signal: requestSignal(3000),
+      const response = await fetch(`/api/${targetMux}/list?view=sidebar`, {
+        signal: request.signal,
+        cache: 'no-store',
+        headers: discoveryTag.current ? { 'If-None-Match': discoveryTag.current } : undefined,
       })
+      if (discoveryPending.current !== request) return
+      if (response.status === 304 && discoveryTag.current) {
+        setDiscovery(previous => previous.unavailable ? { ...previous, unavailable: false } : previous)
+        return
+      }
       if (!response.ok) throw new Error(await response.text())
       const herdr = targetMux === 'herdr' ? await response.json() as HerdrListPayload : null
       const data: TmuxListPayload = herdr ? mapHerdrSessions(herdr) : await response.json() as TmuxListPayload
-      if (generation !== discoveryGeneration.current) return
+      if (discoveryPending.current !== request) return
+      discoveryTag.current = response.headers.get('etag')
       setDiscovery({
         mux: targetMux,
         projectGroups: data.projectGroups ?? [],
@@ -160,7 +163,7 @@ export const TmuxSidebar: React.FC<TmuxSidebarProps> = ({ mobile, onClose, onCol
         unavailable: false,
       })
     } catch (error) {
-      if (generation !== discoveryGeneration.current) return
+      if (discoveryPending.current !== request) return
       console.error(`[TmuxSidebar] ${targetMux} discovery failed:`, error)
       setDiscovery(previous => previous.mux === targetMux ? {
         ...previous,
@@ -168,7 +171,8 @@ export const TmuxSidebar: React.FC<TmuxSidebarProps> = ({ mobile, onClose, onCol
         unavailable: true,
       } : previous)
     } finally {
-      if (discoveryPending.current === generation) discoveryPending.current = null
+      window.clearTimeout(timeout)
+      if (discoveryPending.current === request) discoveryPending.current = null
     }
   }, [])
 
@@ -184,7 +188,9 @@ export const TmuxSidebar: React.FC<TmuxSidebarProps> = ({ mobile, onClose, onCol
     window.addEventListener('online', resume)
     document.addEventListener('visibilitychange', resume)
     return () => {
-      discoveryGeneration.current += 1
+      discoveryPending.current?.abort()
+      discoveryPending.current = null
+      discoveryTag.current = null
       window.clearInterval(poll)
       window.removeEventListener('online', resume)
       document.removeEventListener('visibilitychange', resume)
@@ -350,6 +356,11 @@ export const TmuxSidebar: React.FC<TmuxSidebarProps> = ({ mobile, onClose, onCol
       if (!clientTty) throw new Error('No client tty')
       const url = `/api/tmux/switch?session=${encodeURIComponent(sessionName)}&client_tty=${encodeURIComponent(clientTty)}`
       const response = await fetch(url, { signal: requestSignal(3000) })
+      if (response.status === 410) {
+        setOptimisticSession(previous)
+        refresh()
+        return
+      }
       if (!response.ok) throw new Error(await response.text())
       sessionStorage.setItem('ttyd_last_tmux_session', sessionName)
       if (mobile) onClose()

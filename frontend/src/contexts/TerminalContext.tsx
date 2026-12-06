@@ -105,6 +105,12 @@ const KEY_SEQUENCES: Record<string, string> = {
 }
 
 const TMUX_SESSION_KEY = 'ttyd_last_tmux_session'
+
+// Keep long stored names out of the WebSocket handshake and the restore lookup URL.
+function tmuxRestoreQuery(name: string): string {
+  const query = new URLSearchParams({ restore_session: name }).toString()
+  return query.length <= 1024 ? query : ''
+}
 const TARGET_SWITCH_DELAY = 70
 
 interface TerminalTarget {
@@ -192,54 +198,53 @@ export const TerminalProvider: React.FC<{
     listenersRef.current.forEach(listener => listener(combined))
   }, [])
 
-  const waitForClientTty = useCallback(async (timeoutMs = 3000): Promise<string | null> => {
-    const start = Date.now()
-    while (Date.now() - start < timeoutMs) {
-      if (clientTtyRef.current) return clientTtyRef.current
-      await new Promise(r => setTimeout(r, 100))
-    }
-    return clientTtyRef.current
+  const onRestoreTty = useRef<((tty: string) => void) | null>(null)
+  const setClientTtyValue = useCallback((tty: string) => {
+    clientTtyRef.current = tty
+    setClientTty(tty)
+    // The WS fast path and xterm's streaming OSC parser can both see this marker.
+    const ready = onRestoreTty.current
+    onRestoreTty.current = null
+    ready?.(tty)
   }, [])
 
-  const restoreTmuxSession = useCallback(async (_ws: WebSocket) => {
-    const savedSession = sessionStorage.getItem(TMUX_SESSION_KEY)
-    if (!savedSession) return
-
-    console.log(`[Terminal] Restoring tmux session: ${savedSession}`)
-
-     const tty = await waitForClientTty(3000)
-     if (!tty) return
-
-     for (let attempt = 0; attempt < 10; attempt++) {
-       try {
-         const listUrl = `/api/tmux/list?client_tty=${encodeURIComponent(tty)}`
-         const listRes = await fetch(listUrl, { signal: requestSignal(3000) })
-         if (!listRes.ok) break
-         const data = await listRes.json()
-         const sessions: { name: string }[] = data.sessions || []
-
-         if (!sessions.some(s => s.name === savedSession)) {
-           console.log(`[Terminal] Saved session "${savedSession}" no longer exists`)
-           sessionStorage.removeItem(TMUX_SESSION_KEY)
-           return
-         }
-
-         if (data.currentSession) {
-           if (data.currentSession === savedSession) {
-             console.log(`[Terminal] Already on correct session: ${savedSession}`)
-             return
-           }
-           const switchUrl = `/api/tmux/switch?session=${encodeURIComponent(savedSession)}&client_tty=${encodeURIComponent(tty)}`
-          const switchRes = await withTargetChange(() => fetch(switchUrl, { signal: requestSignal(3000) }))
-          if (switchRes.ok) {
-            console.log(`[Terminal] Restored tmux session via API: ${savedSession}`)
-            return
-          }
+  const restoreTmuxSession = useCallback(async (ws: WebSocket, tty: string, savedSession: string) => {
+    const stillWanted = () => wsRef.current === ws && ws.readyState === WebSocket.OPEN
+      && !pendingTargetRef.current && clientTtyRef.current === tty
+      && sessionStorage.getItem(TMUX_SESSION_KEY) === savedSession
+    const query = new URLSearchParams(tmuxRestoreQuery(savedSession))
+    query.set('client_tty', tty)
+    for (let attempt = 0; attempt < 10 && stillWanted(); attempt++) {
+      const revision = currentTargetRevision()
+      if (revision === null) return
+      let retryDelay = 500
+      try {
+        const response = await fetch(`/api/tmux/list?${query}`, { signal: requestSignal(3000), cache: 'no-store' })
+        if (!response.ok) return
+        const data: { sessionExists?: boolean; sessions?: { name: string }[]; currentSession?: string | null } = await response.json()
+        if (!stillWanted() || currentTargetRevision() !== revision) return
+        // Older servers return the full list for the same URL.
+        if (!(data.sessionExists ?? data.sessions?.some(session => session.name === savedSession))) {
+          sessionStorage.removeItem(TMUX_SESSION_KEY)
+          return
         }
-      } catch {}
-      await new Promise(r => setTimeout(r, 500))
+        if (data.currentSession === savedSession) return
+        if (data.currentSession) {
+          const params = new URLSearchParams({ session: savedSession, client_tty: tty })
+          const switched = await withTargetChange(() => fetch(`/api/tmux/switch?${params}`, { signal: requestSignal(3000) }))
+          if (switched.ok) return
+        } else if (attempt === 0) {
+          // The shell emits its tty before tmux attaches. Older servers may
+          // still be configuring that client when the first lookup returns.
+          retryDelay = 75
+        }
+      } catch { /* The tmux client may still be attaching. */ }
+      if (!stillWanted() || attempt === 9) return
+      const beforeRetry = currentTargetRevision()
+      await new Promise(resolve => setTimeout(resolve, retryDelay))
+      if (currentTargetRevision() !== beforeRetry) return
     }
-  }, [waitForClientTty])
+  }, [])
 
   const retireConnection = useCallback((clearScreen: boolean) => {
     const generation = connectionGenerationRef.current + 1
@@ -301,7 +306,10 @@ export const TerminalProvider: React.FC<{
     const protocols = !initial ? ['tty'] : resume ? [resume, 'tty']
       : retained ? ['tty.herdr.v2', 'tty.herdr.v1', 'tty'] : ['tty.pty.v1', 'tty']
     const sizeQuery = initial ? `${wsParams ? '&' : '?'}size=${initial.cols}x${initial.rows}` : ''
-    const wsUrl = `${protocol}//${host}${path}/ws${wsParams}${sizeQuery}`
+    const savedSession = nextTarget.mux === 'tmux' ? sessionStorage.getItem(TMUX_SESSION_KEY) : null
+    const preferred = savedSession ? tmuxRestoreQuery(savedSession) : ''
+    const restoreQuery = preferred ? `${sizeQuery ? '&' : '?'}${preferred}` : ''
+    const wsUrl = `${protocol}//${host}${path}/ws${wsParams}${sizeQuery}${restoreQuery}`
 
     const attemptStartedAt = Date.now()
     let opened = false
@@ -359,6 +367,7 @@ export const TerminalProvider: React.FC<{
       scheduleReconnect('Connection timed out')
     }, adaptiveConnectTimeout(connectTimeout(reconnectAttemptRef.current)))
     connectionCleanupRef.current = () => {
+      onRestoreTty.current = null
       window.clearTimeout(connectTimer)
       if (probeTimer !== null) window.clearInterval(probeTimer)
       if (stableTimer !== null) window.clearTimeout(stableTimer)
@@ -394,8 +403,10 @@ export const TerminalProvider: React.FC<{
         reconnectAttemptRef.current = 0
         setReconnectAttempt(0)
       }, STABLE_CONNECTION_MS)
-      if (nextTarget.mux === 'tmux') {
-        void restoreTmuxSession(ws).catch(error => console.error('[Terminal] Restore failed:', error))
+      if (savedSession) {
+        onRestoreTty.current = tty => {
+          void restoreTmuxSession(ws, tty, savedSession).catch(error => console.error('[Terminal] Restore failed:', error))
+        }
       }
     }
 
@@ -407,11 +418,8 @@ export const TerminalProvider: React.FC<{
       }
       if (nextTarget.mux === 'tmux' && !clientTtyRef.current && payload.includes(0x5d)) {
         const text = new TextDecoder().decode(payload)
-        const match = text.match(/\]7337;(\/dev\/[A-Za-z0-9/]+)/)
-        if (match) {
-          clientTtyRef.current = match[1]
-          setClientTty(match[1])
-        }
+        const match = text.match(/\]7337;(\/dev\/[A-Za-z0-9/]+)(?:\x07|\x1b\\)/)
+        if (match) setClientTtyValue(match[1])
       }
       writeBufferRef.current.push(payload)
       writeTotalRef.current += payload.length
@@ -442,7 +450,16 @@ export const TerminalProvider: React.FC<{
       const command = data[0]
       if (command === CONTROL_PREFIX) {
         const control = parseControlMessage(data.subarray(1))
-        if (control?.type === 'hello') {
+        if (control?.type === 'tmux-restore') {
+          // A direct-attach server confirms its live lookup before emitting
+          // terminal output. Only older servers need the tty-based HTTP path.
+          if (preferred && onRestoreTty.current) {
+            onRestoreTty.current = null
+            if (!control.exists && !pendingTargetRef.current && sessionStorage.getItem(TMUX_SESSION_KEY) === savedSession) {
+              sessionStorage.removeItem(TMUX_SESSION_KEY)
+            }
+          }
+        } else if (control?.type === 'hello') {
           cacheAccepted = Boolean(retained && control.features.includes('attach-cache'))
           previousAttach.current = cacheAccepted && retained && nextTarget.paneId
             ? { pane: nextTarget.paneId, cache: retained, resume: control.resume } : null
@@ -525,7 +542,7 @@ export const TerminalProvider: React.FC<{
       console.error('[Terminal] WebSocket error', error)
       if (nextTarget.mux === 'herdr') setDisconnectReason('Unable to reach the Herdr terminal controller')
     }
-  }, [restoreTmuxSession, flushBuffer, retireConnection])
+  }, [restoreTmuxSession, setClientTtyValue, flushBuffer, retireConnection])
 
   connectRef.current = connect
 
@@ -818,11 +835,6 @@ export const TerminalProvider: React.FC<{
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(new Uint8Array([byte]))
     }
-  }, [])
-
-  const setClientTtyValue = useCallback((tty: string) => {
-    clientTtyRef.current = tty
-    setClientTty(tty)
   }, [])
 
   const resize = useCallback((cols: number, rows: number) => {

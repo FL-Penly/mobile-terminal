@@ -4,6 +4,50 @@ use std::sync::{Arc, Mutex};
 
 #[tokio::test]
 #[serial_test::serial]
+async fn sidebar_validates_live_local_panes_including_the_seen_turn() {
+    use axum::{body::Body, http::Request};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    let seen = Arc::new(Mutex::new("2"));
+    let observed = seen.clone();
+    let hc = common::fake_herdr(move |method, _| match method {
+        "doc.get" => json!({"value":{"spaces":[{"id":"sp","tabs":[{"id":"tb","root":{
+            "type":"row","children":[{"content":{"terminal":"t1"}},{"content":{"terminal":"remote/t2"}}]
+        }}]}]}}),
+        "terminal.list" => json!({"terminals":[
+            {"address":"t1","state":"live","status":{"state":"idle","app":"codex"},
+             "turn":3,"labels":{"herdr.seen":*observed.lock().unwrap()}},
+            {"address":"remote/t2","state":"live"}
+        ]}),
+        _ => panic!("unexpected method {method}"),
+    });
+    let app = common::test_app();
+    let read = |tag: Option<&str>| {
+        let mut req = Request::get("/api/herdr/list?view=sidebar");
+        if let Some(tag) = tag { req = req.header("if-none-match", tag); }
+        app.clone().oneshot(req.body(Body::empty()).unwrap())
+    };
+    let first = read(None).await.unwrap();
+    let tag = first.headers()["etag"].to_str().unwrap().to_owned();
+    let body = common::body_json(first).await;
+    assert_eq!(body["panes"].as_array().unwrap().len(), 1);
+    assert_eq!(body["agents"][0]["agent_status"], "done");
+    let same = read(Some(&tag)).await.unwrap();
+    assert_eq!(same.status(), 304);
+    assert!(same.into_body().collect().await.unwrap().to_bytes().is_empty());
+    *seen.lock().unwrap() = "3";
+    let changed = read(Some(&tag)).await.unwrap();
+    assert_eq!(changed.status(), 200);
+    assert_ne!(changed.headers()["etag"], tag);
+    let body = common::body_json(changed).await;
+    assert_eq!(body["panes"][0]["seen"], "3");
+    assert_eq!(body["agents"][0]["agent_status"], "idle");
+    assert_eq!(hc.calls.lock().unwrap().iter().filter(|c| c["method"] == "terminal.list").count(), 3);
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn local_layout_edits_preserve_entry_order_and_unrelated_document_fields() {
     let doc = Arc::new(Mutex::new(
         json!({"version":7,"value":{"extension":"kept","spaces":[{"id":"sp1","name":"api","tabs":[{"id":"tb1","root":{"content":{"terminal":"t1"}}},{"id":"tb2","root":{"content":{"terminal":"devbox/t1"}}}]}]}}),

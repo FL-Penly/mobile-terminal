@@ -72,13 +72,17 @@ export const SessionTabBar: React.FC = () => {
     }
   }, [isOpen])
 
-   const handleSwitchSession = (sessionName: string) => withTargetChange(async () => {
-     setIsOpen(false)
-     try {
-       const tty = clientTty
-       if (tty) {
-         const url = `/api/tmux/switch?session=${encodeURIComponent(sessionName)}&client_tty=${encodeURIComponent(tty)}`
-         const res = await fetch(url, { signal: requestSignal(3000) })
+  const handleSwitchSession = (sessionName: string) => withTargetChange(async () => {
+    setIsOpen(false)
+    try {
+      const tty = clientTty
+      if (tty) {
+        const url = `/api/tmux/switch?session=${encodeURIComponent(sessionName)}&client_tty=${encodeURIComponent(tty)}`
+        const res = await fetch(url, { signal: requestSignal(3000) })
+        if (res.status === 410) {
+          refresh()
+          return
+        }
         if (res.ok) {
           sessionStorage.setItem('ttyd_last_tmux_session', sessionName)
           setTimeout(refresh, 300)

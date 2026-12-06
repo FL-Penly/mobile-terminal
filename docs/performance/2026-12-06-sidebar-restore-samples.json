@@ -1,0 +1,1325 @@
+{
+  "baseline": "d5b82cfa9d9f27d59633da0faa718e8e3bf9b9f9",
+  "unit": "ms, except byte counts",
+  "macRestore": {
+    "lan": [
+      {
+        "round": 0,
+        "build": "base",
+        "case": "switch",
+        "readable": 237.8,
+        "wsOpenToReadable": 157.4,
+        "currentLabel": 2154.4,
+        "cleared": null,
+        "ttyList": 1,
+        "switch": 1,
+        "lookupControl": []
+      },
+      {
+        "round": 0,
+        "build": "ack",
+        "case": "switch",
+        "readable": 173.3,
+        "wsOpenToReadable": 89.6,
+        "currentLabel": 2172.8,
+        "cleared": null,
+        "ttyList": 0,
+        "switch": 0,
+        "lookupControl": [
+          true
+        ]
+      },
+      {
+        "round": 0,
+        "build": "base",
+        "case": "already",
+        "readable": 166.4,
+        "wsOpenToReadable": 81.2,
+        "currentLabel": 2183,
+        "cleared": null,
+        "ttyList": 1,
+        "switch": 0,
+        "lookupControl": []
+      },
+      {
+        "round": 0,
+        "build": "ack",
+        "case": "already",
+        "readable": 185.6,
+        "wsOpenToReadable": 106.3,
+        "currentLabel": 2188.4,
+        "cleared": null,
+        "ttyList": 0,
+        "switch": 0,
+        "lookupControl": [
+          true
+        ]
+      },
+      {
+        "round": 0,
+        "build": "base",
+        "case": "missing",
+        "readable": 154.1,
+        "wsOpenToReadable": 74.7,
+        "currentLabel": 2201.4,
+        "cleared": 201.3,
+        "ttyList": 1,
+        "switch": 0,
+        "lookupControl": []
+      },
+      {
+        "round": 0,
+        "build": "ack",
+        "case": "missing",
+        "readable": 146.2,
+        "wsOpenToReadable": 67.7,
+        "currentLabel": 2198,
+        "cleared": 99.8,
+        "ttyList": 0,
+        "switch": 0,
+        "lookupControl": [
+          false
+        ]
+      },
+      {
+        "round": 1,
+        "build": "ack",
+        "case": "missing",
+        "readable": 150.4,
+        "wsOpenToReadable": 73.9,
+        "currentLabel": 2187.3,
+        "cleared": 82.5,
+        "ttyList": 0,
+        "switch": 0,
+        "lookupControl": [
+          false
+        ]
+      },
+      {
+        "round": 1,
+        "build": "base",
+        "case": "missing",
+        "readable": 163.9,
+        "wsOpenToReadable": 86.0,
+        "currentLabel": 2180.1,
+        "cleared": 197.3,
+        "ttyList": 1,
+        "switch": 0,
+        "lookupControl": []
+      },
+      {
+        "round": 1,
+        "build": "ack",
+        "case": "already",
+        "readable": 163.2,
+        "wsOpenToReadable": 78.3,
+        "currentLabel": 2163.2,
+        "cleared": null,
+        "ttyList": 0,
+        "switch": 0,
+        "lookupControl": [
+          true
+        ]
+      },
+      {
+        "round": 1,
+        "build": "base",
+        "case": "already",
+        "readable": 164.8,
+        "wsOpenToReadable": 81.5,
+        "currentLabel": 2164.8,
+        "cleared": null,
+        "ttyList": 1,
+        "switch": 0,
+        "lookupControl": []
+      },
+      {
+        "round": 1,
+        "build": "ack",
+        "case": "switch",
+        "readable": 187.2,
+        "wsOpenToReadable": 106.4,
+        "currentLabel": 2172,
+        "cleared": null,
+        "ttyList": 0,
+        "switch": 0,
+        "lookupControl": [
+          true
+        ]
+      },
+      {
+        "round": 1,
+        "build": "base",
+        "case": "switch",
+        "readable": 221.1,
+        "wsOpenToReadable": 143.9,
+        "currentLabel": 2188.3,
+        "cleared": null,
+        "ttyList": 1,
+        "switch": 1,
+        "lookupControl": []
+      },
+      {
+        "round": 2,
+        "build": "base",
+        "case": "switch",
+        "readable": 240.7,
+        "wsOpenToReadable": 158.8,
+        "currentLabel": 2207.5,
+        "cleared": null,
+        "ttyList": 1,
+        "switch": 1,
+        "lookupControl": []
+      },
+      {
+        "round": 2,
+        "build": "ack",
+        "case": "switch",
+        "readable": 151.7,
+        "wsOpenToReadable": 73.0,
+        "currentLabel": 2170,
+        "cleared": null,
+        "ttyList": 0,
+        "switch": 0,
+        "lookupControl": [
+          true
+        ]
+      },
+      {
+        "round": 2,
+        "build": "base",
+        "case": "already",
+        "readable": 147.7,
+        "wsOpenToReadable": 71.0,
+        "currentLabel": 2181,
+        "cleared": null,
+        "ttyList": 1,
+        "switch": 0,
+        "lookupControl": []
+      },
+      {
+        "round": 2,
+        "build": "ack",
+        "case": "already",
+        "readable": 155.1,
+        "wsOpenToReadable": 78.5,
+        "currentLabel": 2207.5,
+        "cleared": null,
+        "ttyList": 0,
+        "switch": 0,
+        "lookupControl": [
+          true
+        ]
+      },
+      {
+        "round": 2,
+        "build": "base",
+        "case": "missing",
+        "readable": 149.8,
+        "wsOpenToReadable": 73.0,
+        "currentLabel": 2183.2,
+        "cleared": 199.9,
+        "ttyList": 1,
+        "switch": 0,
+        "lookupControl": []
+      },
+      {
+        "round": 2,
+        "build": "ack",
+        "case": "missing",
+        "readable": 170.6,
+        "wsOpenToReadable": 94.5,
+        "currentLabel": 2218.9,
+        "cleared": 83.3,
+        "ttyList": 0,
+        "switch": 0,
+        "lookupControl": [
+          false
+        ]
+      },
+      {
+        "round": 3,
+        "build": "ack",
+        "case": "missing",
+        "readable": 156.3,
+        "wsOpenToReadable": 79.7,
+        "currentLabel": 2189.7,
+        "cleared": 89.7,
+        "ttyList": 0,
+        "switch": 0,
+        "lookupControl": [
+          false
+        ]
+      },
+      {
+        "round": 3,
+        "build": "base",
+        "case": "missing",
+        "readable": 197,
+        "wsOpenToReadable": 109.8,
+        "currentLabel": 2213.3,
+        "cleared": 210,
+        "ttyList": 1,
+        "switch": 0,
+        "lookupControl": []
+      },
+      {
+        "round": 3,
+        "build": "ack",
+        "case": "already",
+        "readable": 148.7,
+        "wsOpenToReadable": 70.2,
+        "currentLabel": 2180.5,
+        "cleared": null,
+        "ttyList": 0,
+        "switch": 0,
+        "lookupControl": [
+          true
+        ]
+      },
+      {
+        "round": 3,
+        "build": "base",
+        "case": "already",
+        "readable": 156.1,
+        "wsOpenToReadable": 79.4,
+        "currentLabel": 2187.3,
+        "cleared": null,
+        "ttyList": 1,
+        "switch": 0,
+        "lookupControl": []
+      },
+      {
+        "round": 3,
+        "build": "ack",
+        "case": "switch",
+        "readable": 150.6,
+        "wsOpenToReadable": 72.2,
+        "currentLabel": 2165,
+        "cleared": null,
+        "ttyList": 0,
+        "switch": 0,
+        "lookupControl": [
+          true
+        ]
+      },
+      {
+        "round": 3,
+        "build": "base",
+        "case": "switch",
+        "readable": 232.2,
+        "wsOpenToReadable": 152.1,
+        "currentLabel": 2165.4,
+        "cleared": null,
+        "ttyList": 1,
+        "switch": 1,
+        "lookupControl": []
+      },
+      {
+        "round": 4,
+        "build": "base",
+        "case": "switch",
+        "readable": 236.9,
+        "wsOpenToReadable": 159.3,
+        "currentLabel": 2189.1,
+        "cleared": null,
+        "ttyList": 1,
+        "switch": 1,
+        "lookupControl": []
+      },
+      {
+        "round": 4,
+        "build": "ack",
+        "case": "switch",
+        "readable": 161.5,
+        "wsOpenToReadable": 79.0,
+        "currentLabel": 2189.9,
+        "cleared": null,
+        "ttyList": 0,
+        "switch": 0,
+        "lookupControl": [
+          true
+        ]
+      },
+      {
+        "round": 4,
+        "build": "base",
+        "case": "already",
+        "readable": 168.6,
+        "wsOpenToReadable": 91.7,
+        "currentLabel": 2199.3,
+        "cleared": null,
+        "ttyList": 1,
+        "switch": 0,
+        "lookupControl": []
+      },
+      {
+        "round": 4,
+        "build": "ack",
+        "case": "already",
+        "readable": 157.6,
+        "wsOpenToReadable": 76.1,
+        "currentLabel": 2173.7,
+        "cleared": null,
+        "ttyList": 0,
+        "switch": 0,
+        "lookupControl": [
+          true
+        ]
+      },
+      {
+        "round": 4,
+        "build": "base",
+        "case": "missing",
+        "readable": 147.9,
+        "wsOpenToReadable": 70.9,
+        "currentLabel": 2202.1,
+        "cleared": 202.5,
+        "ttyList": 1,
+        "switch": 0,
+        "lookupControl": []
+      },
+      {
+        "round": 4,
+        "build": "ack",
+        "case": "missing",
+        "readable": 150,
+        "wsOpenToReadable": 70.7,
+        "currentLabel": 2185.8,
+        "cleared": 100.3,
+        "ttyList": 0,
+        "switch": 0,
+        "lookupControl": [
+          false
+        ]
+      }
+    ],
+    "p2": [
+      {
+        "round": 0,
+        "build": "base",
+        "case": "switch",
+        "readable": 15991.4,
+        "wsOpenToReadable": 6219.8,
+        "currentLabel": 17210.2,
+        "cleared": null,
+        "ttyList": 2,
+        "switch": 1,
+        "lookupControl": []
+      },
+      {
+        "round": 0,
+        "build": "ack",
+        "case": "switch",
+        "readable": 9834.1,
+        "wsOpenToReadable": 51.4,
+        "currentLabel": 15067.5,
+        "cleared": null,
+        "ttyList": 0,
+        "switch": 0,
+        "lookupControl": [
+          true
+        ]
+      },
+      {
+        "round": 1,
+        "build": "ack",
+        "case": "switch",
+        "readable": 9867.9,
+        "wsOpenToReadable": 93.5,
+        "currentLabel": 15085.7,
+        "cleared": null,
+        "ttyList": 0,
+        "switch": 0,
+        "lookupControl": [
+          true
+        ]
+      },
+      {
+        "round": 1,
+        "build": "base",
+        "case": "switch",
+        "readable": 16373.9,
+        "wsOpenToReadable": 6604.9,
+        "currentLabel": 17239.4,
+        "cleared": null,
+        "ttyList": 2,
+        "switch": 1,
+        "lookupControl": []
+      },
+      {
+        "round": 2,
+        "build": "base",
+        "case": "switch",
+        "readable": 16027.3,
+        "wsOpenToReadable": 6264.3,
+        "currentLabel": 17211.5,
+        "cleared": null,
+        "ttyList": 2,
+        "switch": 1,
+        "lookupControl": []
+      },
+      {
+        "round": 2,
+        "build": "ack",
+        "case": "switch",
+        "readable": 9894,
+        "wsOpenToReadable": 117,
+        "currentLabel": 15090.4,
+        "cleared": null,
+        "ttyList": 0,
+        "switch": 0,
+        "lookupControl": [
+          true
+        ]
+      },
+      {
+        "round": 3,
+        "build": "ack",
+        "case": "switch",
+        "readable": 9847.2,
+        "wsOpenToReadable": 55.5,
+        "currentLabel": 15085.3,
+        "cleared": null,
+        "ttyList": 0,
+        "switch": 0,
+        "lookupControl": [
+          true
+        ]
+      },
+      {
+        "round": 3,
+        "build": "base",
+        "case": "switch",
+        "readable": 16359.3,
+        "wsOpenToReadable": 6595.0,
+        "currentLabel": 17197.3,
+        "cleared": null,
+        "ttyList": 2,
+        "switch": 1,
+        "lookupControl": []
+      }
+    ]
+  },
+  "linuxRestore": {
+    "lan": [
+      {
+        "port": 7701,
+        "scenario": "switch",
+        "targetReadableMs": 347.8999996185303,
+        "seen": {
+          "RESTORE-A!": 286.5,
+          "RESTORE-B!": 347.8999996185303
+        },
+        "reads": [
+          {
+            "bytes": 573,
+            "current": "restore-home",
+            "exists": true,
+            "count": 26
+          }
+        ],
+        "switches": 1,
+        "confirmation": null,
+        "confirmedBeforeOutput": false
+      },
+      {
+        "port": 7702,
+        "scenario": "switch",
+        "targetReadableMs": 295,
+        "seen": {
+          "RESTORE-B!": 295
+        },
+        "reads": [],
+        "switches": 0,
+        "confirmation": true,
+        "confirmedBeforeOutput": true
+      },
+      {
+        "port": 7701,
+        "scenario": "already",
+        "targetReadableMs": 299,
+        "seen": {
+          "RESTORE-B!": 299
+        },
+        "reads": [
+          {
+            "bytes": 570,
+            "current": "restore target + 测试",
+            "exists": true,
+            "count": 26
+          }
+        ],
+        "switches": 0,
+        "confirmation": null,
+        "confirmedBeforeOutput": false
+      },
+      {
+        "port": 7702,
+        "scenario": "already",
+        "targetReadableMs": 280.6999988555908,
+        "seen": {
+          "RESTORE-B!": 280.6999988555908
+        },
+        "reads": [],
+        "switches": 0,
+        "confirmation": true,
+        "confirmedBeforeOutput": true
+      },
+      {
+        "port": 7701,
+        "scenario": "missing",
+        "targetReadableMs": 327.70000076293945,
+        "seen": {
+          "RESTORE-A!": 327.70000076293945
+        },
+        "reads": [
+          {
+            "bytes": 572,
+            "current": "restore-home",
+            "exists": false,
+            "count": 26
+          }
+        ],
+        "switches": 0,
+        "confirmation": null,
+        "confirmedBeforeOutput": false
+      },
+      {
+        "port": 7702,
+        "scenario": "missing",
+        "targetReadableMs": 400,
+        "seen": {
+          "RESTORE-A!": 400
+        },
+        "reads": [],
+        "switches": 0,
+        "confirmation": false,
+        "confirmedBeforeOutput": true
+      },
+      {
+        "port": 7702,
+        "scenario": "switch",
+        "targetReadableMs": 247,
+        "seen": {
+          "RESTORE-B!": 247
+        },
+        "reads": [],
+        "switches": 0,
+        "confirmation": true,
+        "confirmedBeforeOutput": true
+      },
+      {
+        "port": 7701,
+        "scenario": "switch",
+        "targetReadableMs": 547.1000003814697,
+        "seen": {
+          "RESTORE-A!": 457.8999996185303,
+          "RESTORE-B!": 547.1000003814697
+        },
+        "reads": [
+          {
+            "bytes": 573,
+            "current": "restore-home",
+            "exists": true,
+            "count": 26
+          }
+        ],
+        "switches": 1,
+        "confirmation": null,
+        "confirmedBeforeOutput": false
+      },
+      {
+        "port": 7702,
+        "scenario": "already",
+        "targetReadableMs": 260.29999923706055,
+        "seen": {
+          "RESTORE-B!": 260.29999923706055
+        },
+        "reads": [],
+        "switches": 0,
+        "confirmation": true,
+        "confirmedBeforeOutput": true
+      },
+      {
+        "port": 7701,
+        "scenario": "already",
+        "targetReadableMs": 309.20000076293945,
+        "seen": {
+          "RESTORE-B!": 309.20000076293945
+        },
+        "reads": [
+          {
+            "bytes": 573,
+            "current": "restore target + 测试",
+            "exists": true,
+            "count": 26
+          }
+        ],
+        "switches": 0,
+        "confirmation": null,
+        "confirmedBeforeOutput": false
+      },
+      {
+        "port": 7702,
+        "scenario": "missing",
+        "targetReadableMs": 280.79999923706055,
+        "seen": {
+          "RESTORE-A!": 280.79999923706055
+        },
+        "reads": [],
+        "switches": 0,
+        "confirmation": false,
+        "confirmedBeforeOutput": true
+      },
+      {
+        "port": 7701,
+        "scenario": "missing",
+        "targetReadableMs": 322.1000003814697,
+        "seen": {
+          "RESTORE-A!": 322.1000003814697
+        },
+        "reads": [
+          {
+            "bytes": 577,
+            "current": "restore-home",
+            "exists": false,
+            "count": 26
+          }
+        ],
+        "switches": 0,
+        "confirmation": null,
+        "confirmedBeforeOutput": false
+      },
+      {
+        "port": 7701,
+        "scenario": "switch",
+        "targetReadableMs": 358.29999923706055,
+        "seen": {
+          "RESTORE-A!": 273.79999923706055,
+          "RESTORE-B!": 358.29999923706055
+        },
+        "reads": [
+          {
+            "bytes": 577,
+            "current": "restore-home",
+            "exists": true,
+            "count": 26
+          }
+        ],
+        "switches": 1,
+        "confirmation": null,
+        "confirmedBeforeOutput": false
+      },
+      {
+        "port": 7702,
+        "scenario": "switch",
+        "targetReadableMs": 355.1000003814697,
+        "seen": {
+          "RESTORE-B!": 355.1000003814697
+        },
+        "reads": [],
+        "switches": 0,
+        "confirmation": true,
+        "confirmedBeforeOutput": true
+      },
+      {
+        "port": 7701,
+        "scenario": "already",
+        "targetReadableMs": 400.8999996185303,
+        "seen": {
+          "RESTORE-B!": 400.8999996185303
+        },
+        "reads": [
+          {
+            "bytes": 569,
+            "current": "restore target + 测试",
+            "exists": true,
+            "count": 26
+          }
+        ],
+        "switches": 0,
+        "confirmation": null,
+        "confirmedBeforeOutput": false
+      },
+      {
+        "port": 7702,
+        "scenario": "already",
+        "targetReadableMs": 410.0999984741211,
+        "seen": {
+          "RESTORE-B!": 410.0999984741211
+        },
+        "reads": [],
+        "switches": 0,
+        "confirmation": true,
+        "confirmedBeforeOutput": true
+      },
+      {
+        "port": 7701,
+        "scenario": "missing",
+        "targetReadableMs": 277.5,
+        "seen": {
+          "RESTORE-A!": 277.5
+        },
+        "reads": [
+          {
+            "bytes": 573,
+            "current": "restore-home",
+            "exists": false,
+            "count": 26
+          }
+        ],
+        "switches": 0,
+        "confirmation": null,
+        "confirmedBeforeOutput": false
+      },
+      {
+        "port": 7702,
+        "scenario": "missing",
+        "targetReadableMs": 328.3999996185303,
+        "seen": {
+          "RESTORE-A!": 328.3999996185303
+        },
+        "reads": [],
+        "switches": 0,
+        "confirmation": false,
+        "confirmedBeforeOutput": true
+      }
+    ],
+    "p2": [
+      {
+        "port": 7701,
+        "scenario": "switch",
+        "targetReadableMs": 10246.29999923706,
+        "seen": {
+          "RESTORE-A!": 8514.79999923706,
+          "RESTORE-B!": 10246.29999923706
+        },
+        "reads": [
+          {
+            "bytes": 578,
+            "current": "restore-home",
+            "exists": true,
+            "count": 26
+          }
+        ],
+        "switches": 1,
+        "confirmation": null,
+        "confirmedBeforeOutput": false
+      },
+      {
+        "port": 7702,
+        "scenario": "switch",
+        "targetReadableMs": 8485.29999923706,
+        "seen": {
+          "RESTORE-B!": 8485.29999923706
+        },
+        "reads": [],
+        "switches": 0,
+        "confirmation": true,
+        "confirmedBeforeOutput": true
+      },
+      {
+        "port": 7701,
+        "scenario": "already",
+        "targetReadableMs": 8507.29999923706,
+        "seen": {
+          "RESTORE-B!": 8507.29999923706
+        },
+        "reads": [
+          {
+            "bytes": 570,
+            "current": "restore target + 测试",
+            "exists": true,
+            "count": 26
+          }
+        ],
+        "switches": 0,
+        "confirmation": null,
+        "confirmedBeforeOutput": false
+      },
+      {
+        "port": 7702,
+        "scenario": "already",
+        "targetReadableMs": 8472,
+        "seen": {
+          "RESTORE-B!": 8472
+        },
+        "reads": [],
+        "switches": 0,
+        "confirmation": true,
+        "confirmedBeforeOutput": true
+      },
+      {
+        "port": 7701,
+        "scenario": "missing",
+        "targetReadableMs": 8568.89999961853,
+        "seen": {
+          "RESTORE-A!": 8568.89999961853
+        },
+        "reads": [
+          {
+            "bytes": 575,
+            "current": "restore-home",
+            "exists": false,
+            "count": 26
+          }
+        ],
+        "switches": 0,
+        "confirmation": null,
+        "confirmedBeforeOutput": false
+      },
+      {
+        "port": 7702,
+        "scenario": "missing",
+        "targetReadableMs": 8487.80000114441,
+        "seen": {
+          "RESTORE-A!": 8487.80000114441
+        },
+        "reads": [],
+        "switches": 0,
+        "confirmation": false,
+        "confirmedBeforeOutput": true
+      },
+      {
+        "port": 7702,
+        "scenario": "switch",
+        "targetReadableMs": 8454.60000038147,
+        "seen": {
+          "RESTORE-B!": 8454.60000038147
+        },
+        "reads": [],
+        "switches": 0,
+        "confirmation": true,
+        "confirmedBeforeOutput": true
+      },
+      {
+        "port": 7701,
+        "scenario": "switch",
+        "targetReadableMs": 10204.70000076294,
+        "seen": {
+          "RESTORE-A!": 8539.400001525879,
+          "RESTORE-B!": 10204.70000076294
+        },
+        "reads": [
+          {
+            "bytes": 576,
+            "current": "restore-home",
+            "exists": true,
+            "count": 26
+          }
+        ],
+        "switches": 1,
+        "confirmation": null,
+        "confirmedBeforeOutput": false
+      },
+      {
+        "port": 7702,
+        "scenario": "already",
+        "targetReadableMs": 8488.19999885559,
+        "seen": {
+          "RESTORE-B!": 8488.19999885559
+        },
+        "reads": [],
+        "switches": 0,
+        "confirmation": true,
+        "confirmedBeforeOutput": true
+      },
+      {
+        "port": 7701,
+        "scenario": "already",
+        "targetReadableMs": 8449.60000038147,
+        "seen": {
+          "RESTORE-B!": 8449.60000038147
+        },
+        "reads": [
+          {
+            "bytes": 575,
+            "current": "restore target + 测试",
+            "exists": true,
+            "count": 26
+          }
+        ],
+        "switches": 0,
+        "confirmation": null,
+        "confirmedBeforeOutput": false
+      },
+      {
+        "port": 7702,
+        "scenario": "missing",
+        "targetReadableMs": 8546.5,
+        "seen": {
+          "RESTORE-A!": 8546.5
+        },
+        "reads": [],
+        "switches": 0,
+        "confirmation": false,
+        "confirmedBeforeOutput": true
+      },
+      {
+        "port": 7701,
+        "scenario": "missing",
+        "targetReadableMs": 8428.70000076294,
+        "seen": {
+          "RESTORE-A!": 8428.70000076294
+        },
+        "reads": [
+          {
+            "bytes": 577,
+            "current": "restore-home",
+            "exists": false,
+            "count": 26
+          }
+        ],
+        "switches": 0,
+        "confirmation": null,
+        "confirmedBeforeOutput": false
+      }
+    ]
+  },
+  "sidebar": {
+    "tmux": [
+      {
+        "build": "base",
+        "alreadyFresh": true,
+        "hidden": {
+          "requests": 3,
+          "bytes": 25692,
+          "wire": 1870,
+          "task": 0.02679100000000001,
+          "ticks": 3
+        },
+        "resumeMs": 16.52676699999938
+      },
+      {
+        "build": "candidate",
+        "alreadyFresh": true,
+        "hidden": {
+          "requests": 3,
+          "bytes": 9087,
+          "wire": 716,
+          "task": 0.019496999999999987,
+          "ticks": 3
+        },
+        "resumeMs": 18.114933000004385
+      }
+    ],
+    "herdr": [
+      {
+        "port": 7702,
+        "codes": [
+          200,
+          200,
+          200,
+          200,
+          200
+        ],
+        "wireBytes": [
+          1121,
+          1121,
+          1120,
+          1120,
+          1120
+        ],
+        "decodedBytes": [
+          19634,
+          19634,
+          19641,
+          19641,
+          19641
+        ],
+        "seenPosts": 0
+      },
+      {
+        "port": 7703,
+        "codes": [
+          200,
+          304,
+          200,
+          304,
+          304
+        ],
+        "wireBytes": [
+          1121,
+          0,
+          1119,
+          0,
+          0
+        ],
+        "decodedBytes": [
+          19634,
+          0,
+          19641,
+          0,
+          0
+        ],
+        "seenPosts": 0
+      },
+      {
+        "port": 7704,
+        "codes": [
+          200,
+          200,
+          200,
+          200,
+          200
+        ],
+        "wireBytes": [
+          1121,
+          1121,
+          1119,
+          1119,
+          1119
+        ],
+        "decodedBytes": [
+          19634,
+          19634,
+          19641,
+          19641,
+          19641
+        ],
+        "seenPosts": 0
+      },
+      {
+        "port": 7705,
+        "codes": [
+          200,
+          200,
+          200,
+          200,
+          200
+        ],
+        "wireBytes": [
+          1121,
+          1121,
+          1119,
+          1119,
+          1119
+        ],
+        "decodedBytes": [
+          19634,
+          19634,
+          19641,
+          19641,
+          19641
+        ],
+        "seenPosts": 0
+      }
+    ],
+    "coreUnavailable": {
+      "live_status": 503,
+      "elapsed": 10.002085227519274,
+      "events": 0,
+      "cached_panes": 128
+    }
+  },
+  "tmuxFaults": [
+    {
+      "case": "permission",
+      "frames": [
+        "pty-output"
+      ],
+      "status": 503
+    },
+    {
+      "case": "malformed",
+      "frames": [
+        "pty-output"
+      ],
+      "status": 503
+    },
+    {
+      "case": "no-client",
+      "frames": [
+        "pty-output"
+      ],
+      "status": 503
+    }
+  ],
+  "tmuxWhitespace": [
+    {
+      "requested": "work",
+      "sessionId": "$0",
+      "tmuxName": "work",
+      "fullCurrentSession": "work",
+      "sidebarCurrentSession": "work",
+      "wsOrder": [
+        "hello",
+        "tmux-restore",
+        "pty-output"
+      ]
+    },
+    {
+      "requested": "work ",
+      "sessionId": "$1",
+      "tmuxName": "work ",
+      "fullCurrentSession": "work ",
+      "sidebarCurrentSession": "work ",
+      "wsOrder": [
+        "hello",
+        "tmux-restore",
+        "pty-output"
+      ],
+      "compactMissingUnpadded": {
+        "currentSession": "work ",
+        "sessionExists": false
+      },
+      "compactExistingPadded": {
+        "currentSession": "work ",
+        "sessionExists": true
+      }
+    }
+  ],
+  "tmuxRace": [
+    {
+      "label": "literal-id",
+      "hadCached": true,
+      "actual": "$0",
+      "frames": [
+        {
+          "type": "tmux-restore",
+          "exists": true
+        },
+        {
+          "type": "output",
+          "kind": "5"
+        }
+      ],
+      "saved": "$0"
+    },
+    {
+      "label": "stale-positive",
+      "hadCached": true,
+      "actual": "home",
+      "frames": [
+        {
+          "type": "tmux-restore",
+          "exists": false
+        },
+        {
+          "type": "output",
+          "kind": "5"
+        }
+      ],
+      "saved": null
+    },
+    {
+      "label": "stale-negative",
+      "hadCached": false,
+      "actual": "fresh-new",
+      "frames": [
+        {
+          "type": "tmux-restore",
+          "exists": true
+        },
+        {
+          "type": "output",
+          "kind": "5"
+        }
+      ],
+      "saved": "fresh-new"
+    },
+    {
+      "label": "long-unicode",
+      "hadCached": true,
+      "actual": "cat-猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫",
+      "frames": [
+        {
+          "type": "output",
+          "kind": "5"
+        }
+      ],
+      "saved": "cat-猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫猫"
+    },
+    {
+      "label": "deleted-after-check",
+      "hadCached": true,
+      "actual": "home",
+      "frames": [
+        {
+          "type": "tmux-restore",
+          "exists": true
+        },
+        {
+          "type": "output",
+          "kind": "5"
+        }
+      ],
+      "saved": "will-race"
+    },
+    {
+      "label": "subsequent-enter",
+      "hadCached": false,
+      "actual": "home",
+      "frames": [
+        {
+          "type": "tmux-restore",
+          "exists": false
+        },
+        {
+          "type": "output",
+          "kind": "5"
+        }
+      ],
+      "saved": null
+    }
+  ],
+  "regression": [
+    {
+      "name": "1 herdr input and 15 connected indicator",
+      "passed": true
+    },
+    {
+      "name": "2 multiline paste API through text input UI",
+      "passed": true
+    },
+    {
+      "name": "3 Ctrl Alt Shift arrow combinations",
+      "passed": true
+    },
+    {
+      "name": "4 pinch emits correct resized dimensions",
+      "passed": true
+    },
+    {
+      "name": "5 switch pane using sidebar",
+      "passed": true
+    },
+    {
+      "name": "6 simultaneous viewers under P0",
+      "passed": true
+    },
+    {
+      "name": "6 simultaneous viewers under P2",
+      "passed": true
+    },
+    {
+      "name": "7 hidden controller release and visible restore",
+      "passed": true
+    },
+    {
+      "name": "8 Detach behavior 7701",
+      "passed": true
+    },
+    {
+      "name": "8 Detach behavior 7702",
+      "passed": true
+    },
+    {
+      "name": "11 Git Diff panel",
+      "passed": true
+    },
+    {
+      "name": "12 image paste upload",
+      "passed": true
+    },
+    {
+      "name": "13 goal and prompt boards load with negotiated compression",
+      "passed": true
+    },
+    {
+      "name": "9/10 plain shell and tmux restore within two minutes",
+      "passed": true
+    }
+  ]
+}

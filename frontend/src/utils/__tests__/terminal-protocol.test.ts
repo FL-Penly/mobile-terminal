@@ -18,6 +18,8 @@ describe('terminal wire protocol', () => {
   it('validates controls and tolerates unknown fields and feature names', () => {
     expect(parseControlMessage(bytes('{"type":"hello","features":["heartbeat","future"],"extra":1}')))
       .toEqual({ type: 'hello', features: ['heartbeat', 'future'] })
+    expect(parseControlMessage(bytes('{"type":"tmux-restore","exists":false}'))).toEqual({ type: 'tmux-restore', exists: false })
+    expect(parseControlMessage(bytes('{"type":"tmux-restore","exists":"false"}'))).toBeNull()
     expect(parseControlMessage(bytes('{"type":"heartbeat"}'))).toEqual({ type: 'heartbeat' })
     expect(parseControlMessage(bytes('{"type":"closed","reason":"taken_over","retry":false}')))
       .toEqual({ type: 'closed', reason: 'taken_over', retry: false })

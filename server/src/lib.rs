@@ -568,6 +568,7 @@ struct WebSocketQuery {
     size: Option<String>,
     mux: Option<String>,
     pane: Option<String>,
+    restore_session: Option<String>,
 }
 
 async fn ws_handler(
@@ -603,7 +604,9 @@ async fn ws_handler(
         ),
         None => {
             let (ws, initial) = negotiate_upgrade(ws, query.size.as_deref(), LinkMode::Pty, None);
-            ws.on_upgrade(move |socket| handle_terminal(socket, state, initial))
+            ws.on_upgrade(move |socket| {
+                handle_terminal(socket, state, initial, query.restore_session)
+            })
         }
     }
 }
@@ -973,7 +976,12 @@ async fn handle_herdr_terminal(socket: WebSocket, state: AppState, pane_id: Stri
     tracing::info!("Herdr terminal session {} ended", pane_id);
 }
 
-async fn handle_terminal(socket: WebSocket, state: AppState, initial: Option<TerminalInit>) {
+async fn handle_terminal(
+    socket: WebSocket,
+    state: AppState,
+    initial: Option<TerminalInit>,
+    restore_session: Option<String>,
+) {
     let (mut ws_sender, mut ws_receiver) = socket.split();
 
     let init = match initial {
@@ -1007,6 +1015,7 @@ async fn handle_terminal(socket: WebSocket, state: AppState, initial: Option<Ter
         waiter: pty_io::Waiter,
         master: Box<dyn portable_pty::MasterPty + Send>,
         wrapper_pid: Option<u32>,
+        restore_exists: Option<bool>,
     }
 
     let pty_result = tokio::task::spawn_blocking(move || -> Result<PtyHandles, String> {
@@ -1025,7 +1034,10 @@ async fn handle_terminal(socket: WebSocket, state: AppState, initial: Option<Ter
         let (cancel, waiter) = pty_io::cancellation()
             .map_err(|error| format!("Failed to create PTY cancellation: {}", error))?;
 
-        let mut cmd = startup.command(&shell, &reader, &tty_file_path(), &cwd_file_path())
+        let restore = restore_session.as_deref().filter(|name| !name.is_empty())
+            .map(TmuxRestore::lookup).unwrap_or(TmuxRestore::Probe);
+        let mut cmd = startup
+            .command(&shell, &reader, &tty_file_path(), &cwd_file_path(), &restore)
             .map_err(|e| format!("Could not prepare shell: {e}"))?;
         cmd.env("TERM", "xterm-256color");
         cmd.env_remove("TMUX");
@@ -1046,6 +1058,7 @@ async fn handle_terminal(socket: WebSocket, state: AppState, initial: Option<Ter
             waiter,
             master: pair.master,
             wrapper_pid,
+            restore_exists: restore.exists(),
         })
     })
     .await;
@@ -1073,6 +1086,7 @@ async fn handle_terminal(socket: WebSocket, state: AppState, initial: Option<Ter
     let pty_writer = pty.writer;
     let master = Arc::new(Mutex::new(pty.master));
     let wrapper_pid = pty.wrapper_pid;
+    let restore_exists = pty.restore_exists;
 
     let paused = Arc::new((Mutex::new(false), Condvar::new()));
     let paused_reader = paused.clone();
@@ -1101,6 +1115,16 @@ async fn handle_terminal(socket: WebSocket, state: AppState, initial: Option<Ter
     // ── ADAPTIVE BATCHING: WebSocket sender task ──
     // Batch a burst for up to 2 ms. A short reply after an idle period can go immediately.
     let mut sender_task = tokio::spawn(async move {
+        if let Some(exists) = restore_exists {
+            let frame: &'static [u8] = if exists {
+                br#"4{"type":"tmux-restore","exists":true}"#
+            } else {
+                br#"4{"type":"tmux-restore","exists":false}"#
+            };
+            if ws_sender.send(Message::Binary(bytes::Bytes::from_static(frame))).await.is_err() {
+                return;
+            }
+        }
         let mut buffer = BytesMut::with_capacity(32768);
         let mut encoder = OutputEncoder::new(features.deflate);
         let mut tty_detected = false;
@@ -2113,7 +2137,7 @@ async fn api_git_branches(
 ) -> Response {
     let outcome = tokio::task::spawn_blocking(move || -> Result<Response, ApiError> {
         let metadata = resolve_git_metadata(&state, &target)?;
-        git_json(&get_all_branches(&metadata.git_root, metadata.branch), &headers)
+        conditional_json("git", &get_all_branches(&metadata.git_root, metadata.branch), &headers)
     })
     .await;
 
@@ -2232,9 +2256,8 @@ fn parse_porcelain_status(output: &str) -> (Vec<StatusFile<'_>>, Vec<StatusFile<
     (staged, unstaged)
 }
 
-// Re-run Git for every read; only the exact response (including relative commit
-// dates) can confirm that a panel's in-memory copy still applies.
-fn git_json(value: &impl Serialize, headers: &axum::http::HeaderMap) -> Result<Response, ApiError> {
+// Hash the complete view so a validator also tracks per-client fields and relative dates.
+fn conditional_json(kind: &str, value: &impl Serialize, headers: &axum::http::HeaderMap) -> Result<Response, ApiError> {
     let bytes = serde_json::to_vec(value).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2248,7 +2271,7 @@ fn git_json(value: &impl Serialize, headers: &axum::http::HeaderMap) -> Result<R
     if bytes.len() < 256 && !headers.contains_key(header::IF_NONE_MATCH) {
         return Ok((json, bytes).into_response());
     }
-    let tag = content_etag("git", &bytes);
+    let tag = content_etag(kind, &bytes);
     let validators = [
         (header::ETAG, tag.as_str()),
         (header::VARY, "Accept-Encoding"),
@@ -2287,7 +2310,8 @@ async fn api_git_status(
         let output = run_cmd_in("git", &["status", "--porcelain=v1"], &metadata.git_root)
             .unwrap_or_default();
         let (staged, unstaged) = parse_porcelain_status(&output);
-        git_json(
+        conditional_json(
+            "git",
             &GitStatusResponse {
                 hunk_encoding: "gzip",
                 review_encoding: "gzip",
@@ -2561,7 +2585,7 @@ async fn api_git_log(
                 }
             })
             .collect();
-        git_json(&entries, &headers)
+        conditional_json("git", &entries, &headers)
     })
     .await;
 
@@ -3035,10 +3059,25 @@ fn apply_patch(git_root: &str, patch: &str, args: &[&str]) -> Result<String, Str
 
 // ─── GET /api/herdr/list ──────────────────────────────────────────────────
 
-async fn api_herdr_list(axum::extract::State(state): axum::extract::State<AppState>) -> Response {
+#[derive(Deserialize)]
+struct HerdrListQuery {
+    view: Option<String>,
+}
+
+async fn api_herdr_list(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    Query(query): Query<HerdrListQuery>,
+    headers: axum::http::HeaderMap,
+) -> Response {
     match state.core.list().await {
         Ok(payload) => {
-            let response = Json(&payload).into_response();
+            let response = if query.view.as_deref() == Some("sidebar") {
+                let result = conditional_json("herdr-sidebar", &payload, &headers)
+                    .unwrap_or_else(|(status, code, msg)| json_error(&code, &msg, status));
+                ([(header::CACHE_CONTROL, "no-store")], result).into_response()
+            } else {
+                Json(&payload).into_response()
+            };
             publish_herdr_snapshot(&state, payload);
             response
         }
@@ -3537,13 +3576,65 @@ fn get_current_tmux_session(client_tty: Option<&str>) -> Option<String> {
     )
     .ok()?;
 
-    for line in output.lines() {
-        let parts: Vec<&str> = line.trim().splitn(2, ' ').collect();
-        if parts.len() == 2 && parts[0] == tty {
-            return Some(parts[1].to_string());
+    output.lines().filter_map(|line| line.split_once(' '))
+        .find_map(|(client, session)| (client == tty).then(|| session.to_owned()))
+}
+
+// tmux target syntax also accepts prefixes, patterns and numeric IDs. UI
+// choices are literal names, including names that happen to look like IDs.
+fn tmux_session_record(line: &str) -> Option<(&str, &str)> {
+    let (id, name) = line.split_once(' ')?;
+    let digits = id.strip_prefix('$')?;
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some((id, name))
+}
+
+fn tmux_session_id<'a>(listing: &'a str, name: &str) -> Option<&'a str> {
+    listing.lines().filter_map(tmux_session_record)
+        .find_map(|(id, actual)| (actual == name).then_some(id))
+}
+
+enum TmuxRestore {
+    Probe,
+    NoServer,
+    Default,
+    Session(String),
+}
+
+impl TmuxRestore {
+    fn lookup(name: &str) -> Self {
+        Self::from_listing(name, run_cmd("tmux", &["list-sessions", "-F", "#{session_id} #{session_name}"]))
+    }
+
+    fn from_listing(name: &str, result: Result<String, String>) -> Self {
+        match result {
+            Ok(list) => match tmux_session_id(&list, name) {
+                Some(id) => Self::Session(id.to_owned()),
+                None if list.is_empty() => Self::NoServer,
+                None if list.lines().all(|line| tmux_session_record(line).is_some()) => Self::Default,
+                None => Self::Probe,
+            },
+            Err(error) if error.starts_with("no server running on ")
+                || (error.starts_with("error connecting to ") && error.ends_with(" (No such file or directory)")) => Self::NoServer,
+            Err(_) => Self::Probe,
         }
     }
-    None
+
+    fn wrapper_arg(&self) -> &str {
+        match self {
+            Self::Probe => "",
+            Self::NoServer => "no-server",
+            Self::Default => "default",
+            Self::Session(id) => id,
+        }
+    }
+
+    fn exists(&self) -> Option<bool> {
+        match self {
+            Self::Probe => None,
+            Self::NoServer | Self::Default => Some(false),
+            Self::Session(_) => Some(true),
+        }
+    }
 }
 
 // ─── GET /api/tmux/list ────────────────────────────────────────────────────
@@ -3553,25 +3644,68 @@ struct TmuxQuery {
     client_tty: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct TmuxListQuery {
+    client_tty: Option<String>,
+    restore_session: Option<String>,
+    view: Option<String>,
+}
+
 async fn api_tmux_list(
     axum::extract::State(state): axum::extract::State<AppState>,
-    Query(query): Query<TmuxQuery>,
-) -> Json<serde_json::Value> {
-    let payload = tokio::task::spawn_blocking(move || {
-        let snapshot = get_tmux_snapshot(&state);
+    Query(query): Query<TmuxListQuery>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let restoring = query.restore_session.is_some();
+    tokio::task::spawn_blocking(move || {
         let client_tty = get_effective_client_tty(&state, query.client_tty);
         let current = get_current_tmux_session(client_tty.as_deref());
-        serde_json::json!({
+        if let Some(name) = query.restore_session {
+            // Discovery is sampled; a saved name can be created or deleted between scans.
+            let exists = if current.as_deref() == Some(name.as_str()) {
+                true
+            } else if let Some(exists) = TmuxRestore::lookup(&name).exists() {
+                exists
+            } else {
+                return json_error("tmux_unavailable", "Could not check tmux sessions", StatusCode::SERVICE_UNAVAILABLE);
+            };
+            let result = serde_json::json!({ "sessionExists": exists, "currentSession": current });
+            return ([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response();
+        }
+        let snapshot = get_tmux_snapshot(&state);
+        if query.view.as_deref() == Some("sidebar") {
+            #[derive(Serialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Sidebar<'a> {
+                current_session: Option<String>,
+                project_groups: &'a [tmux_discovery::ProjectGroup],
+                other_sessions: &'a [tmux_discovery::DiscoveredSession],
+            }
+            let view = Sidebar {
+                current_session: current,
+                project_groups: &snapshot.data.project_groups,
+                other_sessions: &snapshot.data.other_sessions,
+            };
+            let response = conditional_json("tmux-sidebar", &view, &headers)
+                .unwrap_or_else(|(status, code, msg)| json_error(&code, &msg, status));
+            return ([(header::CACHE_CONTROL, "no-store")], response).into_response();
+        }
+        Json(serde_json::json!({
             "sessions": snapshot.data.sessions,
             "currentSession": current,
             "scannedAt": snapshot.scanned_at,
             "projectGroups": snapshot.data.project_groups,
             "otherSessions": snapshot.data.other_sessions,
-        })
+        })).into_response()
     })
     .await
-    .unwrap_or_else(|_| serde_json::json!({ "sessions": [], "currentSession": null }));
-    Json(payload)
+    .unwrap_or_else(|_| {
+        if restoring {
+            json_error("tmux_unavailable", "Could not check tmux sessions", StatusCode::SERVICE_UNAVAILABLE)
+        } else {
+            Json(serde_json::json!({ "sessions": [], "currentSession": null })).into_response()
+        }
+    })
 }
 
 // ─── GET /api/tmux/switch ──────────────────────────────────────────────────
@@ -3609,27 +3743,26 @@ async fn api_tmux_switch(
                 ));
             }
         };
-        if let Ok(clients) = run_cmd("tmux", &["list-clients", "-F", "#{client_tty}"]) {
-            if !clients.contains(&client_tty) {
-                return Err((
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "switch_failed".into(),
-                    format!("Client {} not attached to tmux", client_tty),
-                ));
-            }
+        let failed = |msg: String| (StatusCode::INTERNAL_SERVER_ERROR, "switch_failed".into(), msg);
+        let gone = || (StatusCode::GONE, "session_gone".into(), format!("Session {session} no longer exists"));
+        // Resolve both client and session in one tmux call. Switching by ID
+        // ensures a deletion cannot redirect a stale UI choice to a prefix match.
+        let listing = run_cmd("tmux", &[
+            "list-clients", "-F", "client #{client_tty}", ";",
+            "list-sessions", "-F", "#{session_id} #{session_name}",
+        ]).map_err(failed)?;
+        if !listing.lines().any(|line| line.strip_prefix("client ") == Some(&client_tty)) {
+            return Err(failed(format!("Client {client_tty} not attached to tmux")));
         }
-        run_cmd(
-            "tmux",
-            &["switch-client", "-c", &client_tty, "-t", &session],
-        )
-        .map(|_| ())
-        .map_err(|msg| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "switch_failed".into(),
-                msg,
-            )
-        })
+        let id = tmux_session_id(&listing, &session).ok_or_else(gone)?;
+        if let Err(error) = run_cmd("tmux", &["switch-client", "-c", &client_tty, "-t", id]) {
+            let after = run_cmd("tmux", &["list-sessions", "-F", "#{session_id} #{session_name}"]);
+            if after.is_ok_and(|list| tmux_session_id(&list, &session) != Some(id)) {
+                return Err(gone());
+            }
+            return Err(failed(error));
+        }
+        Ok(())
     })
     .await;
 
@@ -7069,7 +7202,8 @@ mod tests {
                 ..DiscoverySnapshot::default()
             },
         );
-        let response = build_router(state)
+        let app = build_router(state);
+        let response = app
             .oneshot(
                 Request::builder()
                     .uri("/api/tmux/list")
@@ -7086,6 +7220,81 @@ mod tests {
         assert!(value["projectGroups"].is_array());
         assert!(value["otherSessions"].is_array());
         assert!(value.get("currentSession").is_some());
+    }
+
+    #[test]
+    fn resolve_tmux_selection_by_literal_full_name() {
+        let listing = "client /dev/pts/1\n$0 default\n$1 $0\n$2 similar-name\n$3  unicode 测试 \n";
+        assert_eq!(tmux_session_id(listing, "$0"), Some("$1"));
+        assert_eq!(tmux_session_id(listing, " unicode 测试 "), Some("$3"));
+        for gone in ["similar", "similar*", "default:0", "/dev/pts/1"] {
+            assert_eq!(tmux_session_id(listing, gone), None);
+        }
+    }
+
+    #[test]
+    fn restore_reports_only_authoritative_live_results() {
+        let listing = "$0 default\n$1 $0\n";
+        let found = TmuxRestore::from_listing("$0", Ok(listing.into()));
+        assert_eq!((found.exists(), found.wrapper_arg()), (Some(true), "$1"));
+        for name in ["def", "def*", "default:0.1"] {
+            let missing = TmuxRestore::from_listing(name, Ok(listing.into()));
+            assert_eq!((missing.exists(), missing.wrapper_arg()), (Some(false), "default"));
+        }
+        for result in [
+            Ok(String::new()),
+            Err("no server running on /tmp/tmux-100/test".into()),
+            Err("error connecting to /tmp/tmux-100/test (No such file or directory)".into()),
+        ] {
+            let missing = TmuxRestore::from_listing("saved", result);
+            assert_eq!((missing.exists(), missing.wrapper_arg()), (Some(false), "no-server"));
+        }
+        for result in [
+            Ok("unrecognized-output\n".into()),
+            Err("error connecting to /tmp/tmux-100/test (Permission denied)".into()),
+            Err("Resource temporarily unavailable (os error 35)".into()),
+            Err("No such file or directory (os error 2)".into()),
+        ] {
+            let unknown = TmuxRestore::from_listing("saved", result);
+            assert_eq!((unknown.exists(), unknown.wrapper_arg()), (None, ""));
+        }
+    }
+
+    #[tokio::test]
+    async fn tmux_sidebar_revalidates_rows_independently_of_scan_time() {
+        let state = AppState::new("bash", PathBuf::from("."));
+        let mut snapshot = DiscoverySnapshot {
+            scanned_at: 1,
+            other_sessions: vec![tmux_discovery::DiscoveredSession {
+                name: "test-session".into(), path: "/".repeat(300), relative_path: ".".into(),
+                command: "bash".into(), attached: false, windows: 1, last_activity: 4,
+            }],
+            ..DiscoverySnapshot::default()
+        };
+        let app = build_router(state.clone());
+        let read = |tag: Option<&str>| {
+            let mut request = Request::get("/api/tmux/list?view=sidebar");
+            if let Some(tag) = tag { request = request.header(header::IF_NONE_MATCH, tag); }
+            app.clone().oneshot(request.body(Body::empty()).unwrap())
+        };
+        update_tmux_snapshot(&state, snapshot.clone());
+        let response = read(None).await.unwrap();
+        let tag = response.headers()[header::ETAG].to_str().unwrap().to_owned();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(value.get("scannedAt").is_none());
+        assert!(value.get("sessions").is_none());
+        assert_eq!(value["otherSessions"][0]["lastActivity"], 4);
+        snapshot.scanned_at += 5;
+        update_tmux_snapshot(&state, snapshot.clone());
+        let same = read(Some(&tag)).await.unwrap();
+        assert_eq!(same.status(), StatusCode::NOT_MODIFIED);
+        assert!(same.into_body().collect().await.unwrap().to_bytes().is_empty());
+        snapshot.other_sessions[0].last_activity += 1;
+        update_tmux_snapshot(&state, snapshot);
+        let changed = read(Some(&tag)).await.unwrap();
+        assert_eq!(changed.status(), StatusCode::OK);
+        assert_ne!(changed.headers()[header::ETAG].to_str().unwrap(), tag);
     }
 
     #[test]
