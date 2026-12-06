@@ -468,30 +468,49 @@ impl ReverseLines {
     }
 
     fn next_line(&mut self) -> io::Result<Option<(u64, Vec<u8>)>> {
+        // A line can span many capped reads. Keep its already scanned suffixes
+        // in reverse file order, then copy them into the result just once.
+        let mut suffixes: Vec<Vec<u8>> = Vec::new();
+        let mut suffix_len = 0;
         loop {
-            if let Some(index) = self.buf.iter().rposition(|byte| *byte == b'\n') {
-                let line = self.buf.split_off(index + 1);
-                self.buf.truncate(index);
+            let newline = self.buf.iter().rposition(|byte| *byte == b'\n');
+            if newline.is_some() || self.pos == 0 {
+                let start = newline.map_or(0, |i| i + 1);
+                let offset = self.pos + start as u64;
+                let line = if suffixes.is_empty() {
+                    if start == 0 {
+                        std::mem::take(&mut self.buf)
+                    } else {
+                        self.buf.split_off(start)
+                    }
+                } else {
+                    let mut line = Vec::with_capacity(self.buf.len() - start + suffix_len);
+                    line.extend_from_slice(&self.buf[start..]);
+                    for suffix in suffixes.drain(..).rev() {
+                        line.extend_from_slice(&suffix);
+                    }
+                    suffix_len = 0;
+                    line
+                };
+                self.buf.truncate(newline.unwrap_or(0));
                 if line.iter().all(u8::is_ascii_whitespace) {
+                    if newline.is_none() {
+                        return Ok(None);
+                    }
                     continue;
                 }
-                return Ok(Some((self.pos + index as u64 + 1, line)));
+                return Ok(Some((offset, line)));
             }
-            if self.pos == 0 {
-                if self.buf.iter().all(u8::is_ascii_whitespace) {
-                    self.buf.clear();
-                    return Ok(None);
-                }
-                return Ok(Some((0, std::mem::take(&mut self.buf))));
+            if !self.buf.is_empty() {
+                suffix_len += self.buf.len();
+                suffixes.push(std::mem::take(&mut self.buf));
             }
             let size = (self.chunk as u64).min(self.pos);
             self.pos -= size;
             self.file.seek(SeekFrom::Start(self.pos))?;
-            let mut chunk = vec![0; size as usize];
-            self.file.read_exact(&mut chunk)?;
-            chunk.extend_from_slice(&self.buf);
-            self.buf = chunk;
-            // Long lines (tool results with images) grow the read size geometrically.
+            self.buf.resize(size as usize, 0);
+            self.file.read_exact(&mut self.buf)?;
+            // Grow reads geometrically until the per-read cap.
             self.chunk = (self.chunk * 2).min(MAX_READ_CHUNK);
         }
     }
@@ -1215,6 +1234,38 @@ mod tests {
                 (0, "first".to_string())
             ]
         );
+    }
+
+    #[test]
+    fn reverse_lines_matches_byte_offsets_across_long_records_and_blank_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long.jsonl");
+        let long = 4 * INITIAL_READ_CHUNK + 37;
+        let mut data: Vec<_> = (0..long).map(|i| b'a' + (i % 23) as u8).collect();
+        data.extend_from_slice(b"\r\n");
+        data.resize(data.len() + long, b' ');
+        data.extend_from_slice(b"\t\n\nsmall\r\n");
+        let last = data.len();
+        data.extend((0..long).map(|i| b'0' + (i % 10) as u8));
+        fs::write(&path, &data).unwrap();
+
+        for end in [0, long, last, last + 5, data.len()] {
+            let mut reader = ReverseLines::new(File::open(&path).unwrap(), end as u64);
+            let mut offset = 0;
+            let mut expected = Vec::new();
+            for line in data[..end].split(|byte| *byte == b'\n') {
+                if !line.iter().all(u8::is_ascii_whitespace) {
+                    expected.push((offset, line));
+                }
+                offset += line.len() as u64 + 1;
+            }
+            for (offset, line) in expected.into_iter().rev() {
+                let (actual_offset, actual) = reader.next_line().unwrap().unwrap();
+                assert_eq!(actual_offset, offset);
+                assert!(actual == line, "record differs at byte {offset}");
+            }
+            assert!(reader.next_line().unwrap().is_none());
+        }
     }
 
     #[test]
