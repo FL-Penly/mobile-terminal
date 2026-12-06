@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { useTerminal, type TerminalMux } from '../contexts/TerminalContext'
 import { requestSignal } from '../utils/network-quality'
+import { withTargetChange } from '../utils/terminal-target-change'
 
 interface NewSessionModalProps {
   isOpen: boolean
@@ -25,7 +26,7 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({ isOpen, onClos
     }
   }, [isOpen])
 
-  const handleCreate = async () => {
+  const handleCreate = () => withTargetChange(async () => {
     const name = sessionName.trim()
     if (!name) return
     onClose()
@@ -60,7 +61,7 @@ export const NewSessionModal: React.FC<NewSessionModalProps> = ({ isOpen, onClos
       sendInput(` tmux new-session -d -s ${name} 2>/dev/null; tmux attach -t ${name}\r`)
       sessionStorage.setItem('ttyd_last_tmux_session', name)
     }
-  }
+  })
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter') {

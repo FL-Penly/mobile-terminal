@@ -48,6 +48,7 @@ mod pty_io;
 mod pty_startup;
 mod static_cache;
 mod tmux_discovery;
+mod upload;
 pub mod transcript;
 mod ws_link;
 
@@ -291,6 +292,10 @@ fn build_router_with_cache(state: AppState, static_cache: static_cache::StaticCa
         .route("/api/events", get(api_events))
         .route("/api/dump-file", post(api_dump_file))
         .route(
+            "/api/dump-file/gzip",
+            post(api_dump_file).layer(tower_http::decompression::RequestDecompressionLayer::new()),
+        )
+        .route(
             "/api/goal-workspace",
             get(api_get_goal_workspace)
                 .merge(
@@ -302,6 +307,10 @@ fn build_router_with_cache(state: AppState, static_cache: static_cache::StaticCa
         )
         .route("/api/goal-dump", post(api_goal_dump))
         .route("/api/upload", post(api_upload_file))
+        .route(
+            "/api/upload/gzip",
+            post(api_upload_file).layer(tower_http::decompression::RequestDecompressionLayer::new()),
+        )
         .route("/api/upload-image", post(api_upload_file))
         // Static file serving — catch-all for frontend
         .fallback_service(
@@ -5958,30 +5967,13 @@ fn create_dump_file(dir: &Path, body: &[u8], timestamp: &str) -> Result<PathBuf,
 }
 
 async fn api_dump_file(req: Request) -> Response {
-    let body = match axum::body::to_bytes(req.into_body(), 50 * 1024 * 1024).await {
-        Ok(body) => body,
-        Err(_) => return json_error("read_error", "Failed to read body", StatusCode::BAD_REQUEST),
-    };
-    if body.is_empty() {
-        return json_error("empty_body", "No text provided", StatusCode::BAD_REQUEST);
-    }
-
     let dir = match promptgoal_dir() {
         Ok(dir) => dir,
         Err((status, code, message)) => return json_error(&code, &message, status),
     };
-    let timestamp = Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
-    match tokio::task::spawn_blocking(move || create_dump_file(&dir, &body, &timestamp)).await {
-        Ok(Ok(path)) => Json(serde_json::json!({
-            "path": path.to_string_lossy(),
-        }))
-        .into_response(),
-        Ok(Err((status, code, message))) => json_error(&code, &message, status),
-        Err(error) => json_error(
-            "write_task_failed",
-            &format!("Dump file task failed: {error}"),
-            StatusCode::INTERNAL_SERVER_ERROR,
-        ),
+    match upload::Upload::Draft.store(req.into_body(), dir).await {
+        Ok(path) => Json(serde_json::json!({ "path": path })).into_response(),
+        Err((status, code, message)) => json_error(&code, &message, status),
     }
 }
 
@@ -6002,19 +5994,10 @@ async fn api_upload_file(req: Request) -> Response {
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
 
-    // Read body (50MB limit)
-    let body_bytes = match axum::body::to_bytes(req.into_body(), 50 * 1024 * 1024).await {
-        Ok(b) => b,
-        Err(_) => return json_error("read_error", "Failed to read body", StatusCode::BAD_REQUEST),
-    };
-
-    if body_bytes.is_empty() {
-        return json_error("empty_body", "No file data", StatusCode::BAD_REQUEST);
-    }
-
     // Determine extension: prefer original filename ext, fallback to content-type
     let ext = original_name
         .as_deref()
+        .and_then(|n| n.rsplit('/').next())
         .and_then(|n| n.rsplit('.').next())
         .filter(|e| !e.is_empty() && e.len() <= 10)
         .unwrap_or(match content_type.as_str() {
@@ -6039,17 +6022,10 @@ async fn api_upload_file(req: Request) -> Response {
             _ => "bin",
         });
 
-    let upload_dir = "/tmp/ttyd_uploads";
-    let _ = tokio::fs::create_dir_all(upload_dir).await;
-
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let filename = if let Some(ref name) = original_name {
+    let stem = if let Some(ref name) = original_name {
         let stem = name.rsplit('/').next().unwrap_or(name);
         let stem = stem.split('.').next().unwrap_or(stem);
-        let clean: String = stem
+        stem
             .chars()
             .map(|c| {
                 if c.is_alphanumeric() || c == '-' || c == '_' {
@@ -6058,24 +6034,17 @@ async fn api_upload_file(req: Request) -> Response {
                     '_'
                 }
             })
-            .collect();
-        format!("{}_{}.{}", clean, timestamp, ext)
+            .collect()
     } else {
-        format!("upload_{}.{}", timestamp, ext)
+        "upload".to_string()
     };
-    let filepath = format!("{}/{}", upload_dir, filename);
-
-    match tokio::fs::write(&filepath, &body_bytes).await {
-        Ok(_) => Json(serde_json::json!({
-            "path": filepath,
-            "filename": filename,
-        }))
-        .into_response(),
-        Err(e) => json_error(
-            "write_error",
-            &format!("Failed to write file: {}", e),
-            StatusCode::INTERNAL_SERVER_ERROR,
-        ),
+    let upload = upload::Upload::Attachment { stem, extension: ext.into() };
+    match upload.store(req.into_body(), PathBuf::from("/tmp/ttyd_uploads")).await {
+        Ok(path) => Json(serde_json::json!({
+            "path": path,
+            "filename": path.file_name().and_then(|s| s.to_str()),
+        })).into_response(),
+        Err((status, code, message)) => json_error(&code, &message, status),
     }
 }
 

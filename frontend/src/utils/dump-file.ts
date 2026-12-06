@@ -1,15 +1,10 @@
-import { requestSignal } from './network-quality'
+import { postFileBody } from './file-upload'
 const isRecord = (value: unknown): value is Record<string, unknown> => (
   typeof value === 'object' && value !== null && !Array.isArray(value)
 )
 
 export const dumpTextToFile = async (text: string): Promise<string> => {
-  const response = await fetch('/api/dump-file', {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-    body: text,
-    signal: requestSignal(3000),
-  })
+  const response = await postFileBody('/api/dump-file', text, { 'Content-Type': 'text/plain; charset=utf-8' }, 3000, true)
 
   let data: unknown
   try {

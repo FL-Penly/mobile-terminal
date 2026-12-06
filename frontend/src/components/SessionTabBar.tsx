@@ -3,6 +3,7 @@ import { useTerminal } from '../contexts/TerminalContext'
 import { useServerEvents } from '../contexts/ServerEventsContext'
 import { NewSessionModal } from './TmuxManager'
 import { requestSignal } from '../utils/network-quality'
+import { withTargetChange } from '../utils/terminal-target-change'
 
 const LONG_PRESS_DURATION = 1500
 
@@ -71,7 +72,7 @@ export const SessionTabBar: React.FC = () => {
     }
   }, [isOpen])
 
-   const handleSwitchSession = async (sessionName: string) => {
+   const handleSwitchSession = (sessionName: string) => withTargetChange(async () => {
      setIsOpen(false)
      try {
        const tty = clientTty
@@ -88,16 +89,16 @@ export const SessionTabBar: React.FC = () => {
     sendInput(` tmux attach -t ${sessionName}\r`)
     sessionStorage.setItem('ttyd_last_tmux_session', sessionName)
     setTimeout(refresh, 500)
-  }
+  })
 
-   const handleKillSession = async (sessionName: string) => {
+   const handleKillSession = (sessionName: string) => withTargetChange(async () => {
      try {
        const url = `/api/tmux/kill?name=${encodeURIComponent(sessionName)}`
        await fetch(url, { signal: requestSignal(5000) })
       refresh()
     } catch {}
     setKillTargetSession(null)
-  }
+  })
 
   const handleLongPressStart = (sessionName: string) => {
     longPressTriggered.current = false
@@ -121,7 +122,7 @@ export const SessionTabBar: React.FC = () => {
     }
   }
 
-  const handleDetachToShell = async () => {
+  const handleDetachToShell = () => withTargetChange(async () => {
     setIsOpen(false)
     try {
       const tty = clientTty
@@ -134,9 +135,9 @@ export const SessionTabBar: React.FC = () => {
     } catch {}
     sendInput(` tmux detach\r`)
     setTimeout(refresh, 500)
-  }
+  })
 
-  const handleQuickShell = async () => {
+  const handleQuickShell = () => withTargetChange(async () => {
     if (!clientTty) {
       alert('Quick Shell needs an active tmux connection')
       return
@@ -158,7 +159,7 @@ export const SessionTabBar: React.FC = () => {
     } finally {
       setIsQuickShellLoading(false)
     }
-  }
+  })
 
   const handleNewSession = () => {
     setIsOpen(false)

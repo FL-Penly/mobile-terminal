@@ -7,21 +7,11 @@ export async function sendJsonUpload(
   acceptsGzip: boolean, baseTimeout: number,
 ): Promise<Response> {
   const plain = new Blob([json])
-  let body: string | Blob = json
-  if (acceptsGzip && plain.size >= 4096 && typeof CompressionStream === 'function') {
-    try {
-      const packed = await new Response(plain.stream().pipeThrough(new CompressionStream('gzip'))).blob()
-      if (packed.size < plain.size) body = packed
-    } catch { /* Embedded browsers may expose only part of the streams API. */ }
-  }
-  const send = (data: string | Blob) => {
-    const size = typeof data === 'string' ? plain.size : data.size
-    const uploadMs = size >= 4096 ? Math.ceil(size / 8192 * 1000) : 0
-    return fetch(url, {
-      method, body: data, signal: requestSignal(baseTimeout + uploadMs),
-      headers: typeof data === 'string' ? headers : { ...headers, 'Content-Encoding': 'gzip' },
-    })
-  }
+  const body = acceptsGzip ? await smallerGzip(plain) ?? json : json
+  const send = (data: string | Blob) => fetch(url, {
+    method, body: data, signal: uploadSignal(baseTimeout, typeof data === 'string' ? plain.size : data.size),
+    headers: typeof data === 'string' ? headers : { ...headers, 'Content-Encoding': 'gzip' },
+  })
   const response = await send(body)
   if (typeof body !== 'string') {
     // A service can be replaced after it advertised gzip. Retry only when
@@ -33,4 +23,16 @@ export async function sendJsonUpload(
     }
   }
   return response
+}
+
+export async function smallerGzip(plain: Blob): Promise<Blob | null> {
+  if (plain.size < 4096 || typeof CompressionStream !== 'function') return null
+  try {
+    const packed = await new Response(plain.stream().pipeThrough(new CompressionStream('gzip'))).blob()
+    return packed.size < plain.size ? packed : null
+  } catch { return null }
+}
+
+export function uploadSignal(baseTimeout: number, bytes: number): AbortSignal {
+  return requestSignal(baseTimeout + (bytes >= 4096 ? Math.ceil(bytes / 8192 * 1000) : 0))
 }

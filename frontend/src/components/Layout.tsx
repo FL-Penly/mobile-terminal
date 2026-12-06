@@ -8,7 +8,7 @@ import { TmuxSidebar } from './TmuxSidebar'
 
 const SIDEBAR_COLLAPSED_KEY = 'tmux_sidebar_collapsed'
 
-export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export const Layout: React.FC<{ children: React.ReactNode; uploadReceipt?: React.ReactNode }> = ({ children, uploadReceipt }) => {
   const { terminalRef } = useTerminal()
   const isDesktop = useMediaQuery('(min-width: 768px)')
   const layoutRef = useRef<HTMLDivElement>(null)
@@ -76,6 +76,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         )}
       </div>
 
+      {uploadReceipt}
       <Toolbar />
 
     </div>

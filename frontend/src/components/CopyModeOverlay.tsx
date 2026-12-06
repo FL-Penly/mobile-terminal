@@ -72,9 +72,9 @@ export const CopyModeOverlay: React.FC<CopyModeOverlayProps> = ({ lines, initial
 
   useEffect(() => {
     if (!herdrPane) return
-    let cancelled = false
-    void fetchTranscript(herdrPane).then(result => {
-      if (cancelled) return
+    const controller = new AbortController()
+    void fetchTranscript(herdrPane, { signal: controller.signal }).then(result => {
+      if (controller.signal.aborted) return
       if (result.ok) {
         setChat({ status: 'ready', page: result.page })
         return
@@ -82,11 +82,11 @@ export const CopyModeOverlay: React.FC<CopyModeOverlayProps> = ({ lines, initial
       setChat({ status: 'unavailable', reason: result.message })
       setView('terminal')
     })
-    return () => { cancelled = true }
+    return () => controller.abort()
   }, [herdrPane])
 
   const loadHistory = useCallback(
-    (before: number) => fetchHistory(mux, paneId, clientTty, before),
+    (before: number, signal: AbortSignal) => fetchHistory(mux, paneId, clientTty, before, signal),
     [mux, paneId, clientTty],
   )
 

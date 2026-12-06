@@ -222,6 +222,61 @@ describe('CopyModeOverlay', () => {
     expect(screen.getByRole('button', { name: '终端' })).toHaveAttribute('aria-pressed', 'true')
   })
 
+  it('cancels unfinished reads when the overlay closes', async () => {
+    setHerdrAgentPane()
+    const signals: AbortSignal[] = []
+    fetchMock.mockImplementation((_url: string, options: RequestInit) => new Promise<Response>((_, reject) => {
+      const signal = options.signal!
+      signals.push(signal)
+      signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+    }))
+    const overlay = render(<CopyModeOverlay lines={LOCAL_LINES} initialScrollLine={0} onClose={vi.fn()} />)
+    expect(signals).toHaveLength(2)
+    overlay.unmount()
+    expect(signals.every(signal => signal.aborted)).toBe(true)
+  })
+
+  it('refreshes from the new session after an older-page conflict', async () => {
+    setHerdrAgentPane()
+    const first = { ...transcriptPage, hasMore: true, cursor: 9000 }
+    const changed = { ...transcriptPage, session: '/new.jsonl', blocks: [{ kind: 'user', id: 'new', text: '新会话' }] }
+    let latestReads = 0
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('/page-up?')) return Promise.resolve(json({ lines: [], cursor: 0 }))
+      if (url.includes('before=')) return Promise.resolve(json({ error: 'session_changed', message: '会话已变更' }, 409))
+      return Promise.resolve(json(latestReads++ === 0 ? first : changed))
+    })
+    render(<CopyModeOverlay lines={LOCAL_LINES} initialScrollLine={0} onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: /加载更早的对话/ }))
+    expect(await screen.findByText('新会话')).toBeInTheDocument()
+    expect(screen.queryByText('跑一下测试')).not.toBeInTheDocument()
+    expect(latestReads).toBe(2)
+  })
+
+  it('discards an older page superseded by a refresh', async () => {
+    setHerdrAgentPane()
+    const first = { ...transcriptPage, hasMore: true, cursor: 9000 }
+    let finishOlder!: (response: Response) => void
+    let olderSignal!: AbortSignal
+    let latestReads = 0
+    fetchMock.mockImplementation((url: string, options: RequestInit) => {
+      if (url.includes('/page-up?')) return Promise.resolve(json({ lines: [], cursor: 0 }))
+      if (url.includes('before=')) {
+        olderSignal = options.signal!
+        return new Promise<Response>(resolve => { finishOlder = resolve })
+      }
+      const blocks = [{ kind: 'user', id: 'new', text: '刷新后的记录' }]
+      return Promise.resolve(json(latestReads++ === 0 ? first : { ...transcriptPage, blocks }))
+    })
+    render(<CopyModeOverlay lines={LOCAL_LINES} initialScrollLine={0} onClose={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: /加载更早的对话/ }))
+    fireEvent.click(screen.getByRole('button', { name: '刷新会话记录' }))
+    expect(await screen.findByText('刷新后的记录')).toBeInTheDocument()
+    expect(olderSignal.aborted).toBe(true)
+    await act(async () => finishOlder(json(transcriptPage)))
+    expect(screen.queryByText('跑一下测试')).not.toBeInTheDocument()
+  })
+
   it('hands a quoted selection to the text input and closes', async () => {
     const onClose = vi.fn()
     const received: string[] = []

@@ -4,7 +4,9 @@ import {
   STABLE_CONNECTION_MS, encodeInitMessage, parseControlMessage, reconnectDelay, connectTimeout,
   encodePingMessage, RTT_PROBE_INTERVAL_MS, type ControlMessage,
 } from '../utils/terminal-protocol'
+import { currentTargetRevision, withTargetChange } from '../utils/terminal-target-change'
 import { AttachCache } from '../utils/attach-cache'
+import { uploadTerminalFile } from '../utils/file-upload'
 import type { EncodedKey, TerminalKeystroke } from '../utils/terminal-keys'
 import { findHerdrFallbackPane, isMissingHerdrPaneReason } from '../utils/terminal-api'
 import { paneFromLocation, updatePaneLocation } from '../utils/terminal-location'
@@ -39,6 +41,7 @@ export interface TerminalContextValue {
   connectionState: 'connecting' | 'connected' | 'disconnected' | 'reconnecting'
   
   sendInput: (text: string) => InputSendResult
+  uploadFile: (file: File) => Promise<void>
 
   pasteInput: (text: string) => InputSendResult
 
@@ -124,7 +127,10 @@ const pageOwnsHerdrFocus = () => (
   document.visibilityState === 'visible'
 )
 
-export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export const TerminalProvider: React.FC<{
+  children: React.ReactNode
+  onUnsentUpload?: (path: string) => void
+}> = ({ children, onUnsentUpload }) => {
   const keyHandlerRef = useRef<KeyInputHandler | null>(null)
   const [target, setTarget] = useState<TerminalTarget>(readTerminalTarget)
   const targetRef = useRef<TerminalTarget>(target)
@@ -224,7 +230,7 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
              return
            }
            const switchUrl = `/api/tmux/switch?session=${encodeURIComponent(savedSession)}&client_tty=${encodeURIComponent(tty)}`
-          const switchRes = await fetch(switchUrl, { signal: requestSignal(3000) })
+          const switchRes = await withTargetChange(() => fetch(switchUrl, { signal: requestSignal(3000) }))
           if (switchRes.ok) {
             console.log(`[Terminal] Restored tmux session via API: ${savedSession}`)
             return
@@ -701,6 +707,18 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return handler(text)
   }, [])
 
+  const uploadFile = useCallback(async (file: File) => {
+    const ws = wsRef.current
+    const generation = connectionGenerationRef.current
+    const revision = currentTargetRevision()
+    const canSend = revision !== null && ws?.readyState === WebSocket.OPEN && !pendingTargetRef.current
+    const path = await uploadTerminalFile(file)
+    if (canSend && revision === currentTargetRevision() && generation === connectionGenerationRef.current && ws === wsRef.current
+      && targetRef.current.paneId === paneFromLocation(new URL(window.location.href))
+      && sendInput(path).ok) return
+    onUnsentUpload?.(path)
+  }, [onUnsentUpload, sendInput])
+
   const submitText = useCallback(async (text: string, options: SubmitTextOptions = {}): Promise<InputSendResult> => {
     if (pendingTargetRef.current) return { ok: false, reason: 'disconnected' }
     const generation = connectionGenerationRef.current
@@ -820,6 +838,7 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const contextValue = useMemo(() => ({
     connectionState,
     sendInput,
+    uploadFile,
     pasteInput,
     submitText,
     registerPasteHandler,
@@ -838,7 +857,7 @@ export const TerminalProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     paneId: target.paneId,
     switchTerminal,
     disconnectReason,
-  }), [connectionState, sendInput, pasteInput, submitText, registerPasteHandler, registerKeyHandler, sendKeystroke, sendKey, subscribeOutput, sendControl, terminalRef, resize, reconnect, reconnectAttempt, clientTty, setClientTtyValue, target, switchTerminal, disconnectReason])
+  }), [connectionState, sendInput, uploadFile, pasteInput, submitText, registerPasteHandler, registerKeyHandler, sendKeystroke, sendKey, subscribeOutput, sendControl, terminalRef, resize, reconnect, reconnectAttempt, clientTty, setClientTtyValue, target, switchTerminal, disconnectReason])
 
   return (
     <TerminalContext.Provider value={contextValue}>

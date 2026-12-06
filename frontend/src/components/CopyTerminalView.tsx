@@ -19,7 +19,7 @@ interface CopyTerminalViewProps {
   active: boolean
   initialLines: string[]
   initialScrollLine: number
-  loadHistory: ((before: number) => Promise<HistoryPage | null>) | null
+  loadHistory: ((before: number, signal: AbortSignal) => Promise<HistoryPage | null>) | null
   bottomInset: number
   focusSearchSignal: number
   onSelectionChange: (selection: CopySelection | null) => void
@@ -149,6 +149,7 @@ export const CopyTerminalView: React.FC<CopyTerminalViewProps> = ({
   const [dragging, setDragging] = useState<'fresh' | 'handle' | null>(null)
   const [search, setSearch] = useState('')
   const [searchIndex, setSearchIndex] = useState(0)
+  const historyRequest = useRef<AbortController | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const dragRef = useRef<DragState | null>(null)
@@ -197,9 +198,11 @@ export const CopyTerminalView: React.FC<CopyTerminalViewProps> = ({
 
   useEffect(() => {
     if (!loadHistory) return
-    let cancelled = false
-    void loadHistory(0).then(page => {
-      if (cancelled || !page) return
+    const controller = new AbortController()
+    historyRequest.current = controller
+    setLoadingOlder(false)
+    void loadHistory(0, controller.signal).then(page => {
+      if (controller.signal.aborted || !page) return
       setCursor(page.cursor)
       setHasMore(page.hasMore)
       const serverLines = trimTrailingBlankLines(page.lines)
@@ -208,15 +211,16 @@ export const CopyTerminalView: React.FC<CopyTerminalViewProps> = ({
       scrollTargetRef.current = 'bottom'
       setLines(serverLines)
     })
-    return () => { cancelled = true }
+    return () => controller.abort()
   }, [loadHistory])
 
   const loadOlder = useCallback(async () => {
-    if (!loadHistory || cursor === null || loadingOlder) return
+    const signal = historyRequest.current?.signal
+    if (!loadHistory || !signal || signal.aborted || cursor === null || loadingOlder) return
     setLoadingOlder(true)
     try {
-      const page = await loadHistory(cursor)
-      if (!page) return
+      const page = await loadHistory(cursor, signal)
+      if (signal.aborted || !page) return
       setCursor(page.cursor)
       setHasMore(page.hasMore && page.cursor > cursor)
       if (page.lines.length === 0) return
@@ -224,7 +228,7 @@ export const CopyTerminalView: React.FC<CopyTerminalViewProps> = ({
       setSelection(previous => (previous ? shiftSelection(previous, page.lines.length) : previous))
       setLines(previous => [...page.lines, ...previous])
     } finally {
-      setLoadingOlder(false)
+      if (!signal.aborted) setLoadingOlder(false)
     }
   }, [loadHistory, cursor, loadingOlder])
 

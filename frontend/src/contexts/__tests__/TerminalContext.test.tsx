@@ -2,6 +2,7 @@ import { StrictMode } from 'react'
 import { act, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTerminalKeyHandler } from '../../utils/terminal-key-input'
+import { withTargetChange } from '../../utils/terminal-target-change'
 import type { PasteResultCapture } from '../../utils/terminal-paste'
 
 import {
@@ -203,6 +204,42 @@ describe('TerminalContext', () => {
     await expect(getContext().submitText('a\nb', { submit: true })).resolves.toEqual({ ok: false, reason: 'unsafeMultiline' })
     expect(ws.send.mock.calls.some(([data]) => Array.from(data as Uint8Array).join() === '48,13')).toBe(false)
   })
+
+  it.each(['unchanged', 'switching', 'reconnected', 'unmounted', 'initially disconnected', 'tmux switch', 'tmux switch in progress'])(
+    'delivers an uploaded path to its original connection or keeps it for manual insertion (%s)', async state => {
+      window.history.replaceState({}, '', state.startsWith('tmux') ? '/' : '/#mux=herdr&pane=w4%3Ap1')
+      vi.stubGlobal('WebSocket', MockWebSocket)
+      const path = '/tmp/uploaded-file'
+      let finish!: (response: Response) => void
+      const request = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+      const retain = vi.fn()
+      const view = render(<TerminalProvider onUnsentUpload={retain}><ContextCapture /></TerminalProvider>)
+      const socket = MockWebSocket.instances[0]
+      if (state !== 'initially disconnected') act(() => socket.open())
+      let finishSwitch!: () => void
+      const switching = state === 'tmux switch in progress'
+        ? withTargetChange(() => new Promise<void>(resolve => { finishSwitch = resolve })) : undefined
+      const upload = getContext().uploadFile(new File(['hello'], 'small.txt'))
+      if (switching) {
+        finishSwitch()
+        await switching
+      }
+      if (state === 'tmux switch') await withTargetChange(async () => undefined)
+      if (state === 'switching') act(() => getContext().switchTerminal('herdr', 'w4:p2'))
+      if (state === 'reconnected') {
+        act(() => getContext().reconnect())
+        act(() => MockWebSocket.instances[MockWebSocket.instances.length - 1].open())
+      }
+      if (state === 'unmounted') view.unmount()
+      if (state === 'initially disconnected') act(() => socket.open())
+      finish(new Response(JSON.stringify({ path })))
+      await upload
+      expect(request).toHaveBeenCalledTimes(1)
+      const inputs = MockWebSocket.instances.flatMap(ws => ws.send.mock.calls.map(([bytes]) => new TextDecoder().decode(bytes)))
+      expect(inputs.includes('0' + path)).toBe(state === 'unchanged')
+      expect(retain.mock.calls).toEqual(state === 'unchanged' ? [] : [[path]])
+    },
+  )
 
   it('does not weaken the multiline safety gate outside Herdr', async () => {
     vi.stubGlobal('WebSocket', MockWebSocket)

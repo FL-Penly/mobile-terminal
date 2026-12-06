@@ -1,6 +1,6 @@
 import type { TerminalMux } from '../contexts/TerminalContext'
 import { withTerminalTarget } from './terminal-api'
-import { requestSignal } from './network-quality'
+import { fetchProgressJson } from './progress-json'
 
 export type TranscriptBlock =
   | { kind: 'user'; id: string; text: string }
@@ -40,19 +40,20 @@ const errorResult = (payload: unknown, fallback: string): TranscriptResult => ({
 
 export const fetchTranscript = async (
   paneId: string,
-  options: { before?: number; session?: string; limit?: number } = {},
+  options: { signal: AbortSignal; before?: number; session?: string; limit?: number },
 ): Promise<TranscriptResult> => {
   const params = new URLSearchParams({ pane: paneId })
   if (options.before !== undefined) params.set('before', String(options.before))
   if (options.session) params.set('session', options.session)
   if (options.limit) params.set('limit', String(options.limit))
   try {
-    const response = await fetch(`/api/herdr/transcript?${params}`, { signal: requestSignal(5000) })
-    const payload: unknown = await response.json().catch(() => null)
+    const { response, data: payload } = await fetchProgressJson(`/api/herdr/transcript?${params}`, {
+      signal: options.signal, timeoutMs: 5000, readErrorBody: true,
+    })
     if (!response.ok || !isPage(payload)) return errorResult(payload, `读取会话记录失败（${response.status}）`)
     return { ok: true, page: payload }
   } catch (error) {
-    console.error('[CopyMode] Transcript request failed:', error)
+    if (!options.signal.aborted) console.error('[CopyMode] Transcript request failed:', error)
     return { ok: false, code: 'network', message: '网络错误，读取会话记录失败' }
   }
 }
@@ -69,14 +70,13 @@ export const fetchHistory = async (
   paneId: string | null,
   clientTty: string | null,
   before: number,
+  signal: AbortSignal,
 ): Promise<HistoryPage | null> => {
   if (mux === 'herdr' && !paneId) return null
   const base = mux === 'herdr' ? '/api/herdr/page-up' : '/api/tmux/page-up'
   const url = withTerminalTarget(`${base}?before=${before}`, mux, paneId, clientTty)
   try {
-    const response = await fetch(url, { signal: requestSignal(before === 0 ? 3000 : 8000) })
-    if (!response.ok) return null
-    const data: unknown = await response.json()
+    const { data } = await fetchProgressJson(url, { signal, timeoutMs: before === 0 ? 3000 : 8000 })
     if (!isRecord(data) || !Array.isArray(data.lines) || typeof data.cursor !== 'number') return null
     return {
       lines: data.lines.filter((line): line is string => typeof line === 'string'),
@@ -84,7 +84,7 @@ export const fetchHistory = async (
       hasMore: data.hasMore === true,
     }
   } catch (error) {
-    console.error('[CopyMode] History request failed:', error)
+    if (!signal.aborted) console.error('[CopyMode] History request failed:', error)
     return null
   }
 }

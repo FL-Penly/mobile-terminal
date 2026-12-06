@@ -6,6 +6,7 @@ import { HerdrTree } from './HerdrTree'
 import { NewSessionModal } from './TmuxManager'
 import { mapHerdrSessions, type HerdrListPayload } from '../utils/herdr-sessions'
 import { createPollThrottle, requestSignal } from '../utils/network-quality'
+import { withTargetChange } from '../utils/terminal-target-change'
 
 const COLLAPSED_GROUPS_KEY = 'tmux_sidebar_collapsed_groups'
 const GROUP_ORDER_KEY = 'tmux_sidebar_group_order'
@@ -324,7 +325,7 @@ export const TmuxSidebar: React.FC<TmuxSidebarProps> = ({ mobile, onClose, onCol
     setDragOverSession(null)
   }
 
-  const switchSession = async (sessionName: string) => {
+  const switchSession = (sessionName: string) => withTargetChange(async () => {
     if (longPressTriggered.current || sessionName === selectedSession) return
     const previous = sourceCurrentSession
     if (browserMux === 'herdr') {
@@ -364,7 +365,7 @@ export const TmuxSidebar: React.FC<TmuxSidebarProps> = ({ mobile, onClose, onCol
       if (switchingSessionRef.current === sessionName) switchingSessionRef.current = null
       setSwitchingSession(null)
     }
-  }
+  })
 
   const refreshSource = () => browsingConnectedMux ? refresh() : void loadDiscovery(browserMux)
 
@@ -372,7 +373,7 @@ export const TmuxSidebar: React.FC<TmuxSidebarProps> = ({ mobile, onClose, onCol
     ? [...sourceProjectGroups.flatMap(group => group.sessions), ...sourceOtherSessions].find(session => session.name === killTarget)
     : undefined
 
-  const killSession = async () => {
+  const killSession = () => withTargetChange(async () => {
     if (!killTarget) return
     try {
       const url = `/api/tmux/kill?name=${encodeURIComponent(killTarget)}`
@@ -385,9 +386,9 @@ export const TmuxSidebar: React.FC<TmuxSidebarProps> = ({ mobile, onClose, onCol
     } finally {
       setKillTarget(null)
     }
-  }
+  })
 
-  const detach = async () => {
+  const detach = () => withTargetChange(async () => {
     if (!browsingConnectedMux) return
     try {
       if (mux === 'herdr') {
@@ -406,9 +407,9 @@ export const TmuxSidebar: React.FC<TmuxSidebarProps> = ({ mobile, onClose, onCol
     }
     if (mobile) onClose()
     window.setTimeout(refresh, 500)
-  }
+  })
 
-  const splitPane = async (sourcePane: string, direction: 'right' | 'down') => {
+  const splitPane = (sourcePane: string, direction: 'right' | 'down') => withTargetChange(async () => {
     if (splitInFlight.current) return
     splitInFlight.current = true
     setSplitPending(true)
@@ -429,9 +430,9 @@ export const TmuxSidebar: React.FC<TmuxSidebarProps> = ({ mobile, onClose, onCol
       splitInFlight.current = false
       setSplitPending(false)
     }
-  }
+  })
 
-  const quickShell = async () => {
+  const quickShell = () => withTargetChange(async () => {
     if (!browsingConnectedMux || !clientTty) return
     setQuickShellLoading(true)
     try {
@@ -444,7 +445,7 @@ export const TmuxSidebar: React.FC<TmuxSidebarProps> = ({ mobile, onClose, onCol
     } finally {
       setQuickShellLoading(false)
     }
-  }
+  })
 
   const startLongPress = (name: string) => {
     longPressTriggered.current = false

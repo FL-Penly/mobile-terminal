@@ -8,12 +8,11 @@ import { TextInputModal } from './TextInputModal'
 import { GitPanel } from './GitPanel'
 import { ComboKeyPanel } from './ComboKeyPanel'
 import { INSERT_TEXT_EVENT } from './CopyModeOverlay'
-import { requestSignal } from '../utils/network-quality'
 
 const hapticTap = () => { try { navigator.vibrate?.(8) } catch {} }
 
 export const Toolbar: React.FC = () => {
-  const { sendKey, sendKeystroke, sendInput, submitText, connectionState, mux, paneId, clientTty } = useTerminal()
+  const { sendKey, sendKeystroke, sendInput, uploadFile, submitText, connectionState, mux, paneId, clientTty } = useTerminal()
   const { currentTmuxSession } = useServerEvents()
   const [isComboOpen, setIsComboOpen] = useState(false)
   const { config, ready: configReady, commandsReady, status: configStatus, updateCommands, update: persistConfig, retry: retryConfig } = useUserConfig()
@@ -73,18 +72,7 @@ export const Toolbar: React.FC = () => {
 
   const handleFileUpload = async (file: File) => {
     try {
-      const response = await fetch(`/api/upload`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': file.type || 'application/octet-stream',
-          'X-Filename': encodeURIComponent(file.name),
-        },
-        body: file,
-        signal: requestSignal(30000),
-      })
-      if (!response.ok) throw new Error(`Upload failed: ${response.status}`)
-      const { path } = await response.json()
-      sendInput(path)
+      await uploadFile(file)
     } catch (err) {
       console.error('[Toolbar] File upload failed:', err)
     }

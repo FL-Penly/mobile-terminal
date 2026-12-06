@@ -26,7 +26,7 @@ export const Terminal = () => {
   const containerRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<XTerm | null>(null)
   const fitAddonRef = useRef<FitAddon | null>(null)
-  const { subscribeOutput, sendInput, registerPasteHandler, registerKeyHandler, sendControl, resize, setClientTty, mux, paneId, connectionState } = useTerminal()
+  const { subscribeOutput, sendInput, uploadFile, registerPasteHandler, registerKeyHandler, sendControl, resize, setClientTty, mux, paneId, connectionState } = useTerminal()
   const { tuiActive, herdrScrollback, turn } = useTerminalModes()
   const setClientTtyRef = useRef(setClientTty)
   
@@ -575,18 +575,7 @@ export const Terminal = () => {
           if (!blob) return
 
           try {
-            const response = await fetch(`/api/upload`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': blob.type || 'application/octet-stream',
-                'X-Filename': encodeURIComponent(blob.name),
-              },
-              body: blob,
-              signal: requestSignal(30000),
-            })
-            if (!response.ok) throw new Error(`Upload failed: ${response.status}`)
-            const { path } = await response.json()
-            sendInput(path)
+            await uploadFile(blob)
           } catch (err) {
             console.error('[Terminal] File upload failed:', err)
           }
@@ -652,7 +641,7 @@ export const Terminal = () => {
       container.removeEventListener('paste', handlePaste, true)
       term.dispose()
     }
-  }, [subscribeOutput, sendInput, registerPasteHandler, registerKeyHandler, sendControl, resize, handleResize, debouncedResize, handleTouchStart, handleTouchMove, handleTouchEnd, isHerdrScrollTarget, sendTerminalWheel])
+  }, [subscribeOutput, sendInput, uploadFile, registerPasteHandler, registerKeyHandler, sendControl, resize, handleResize, debouncedResize, handleTouchStart, handleTouchMove, handleTouchEnd, isHerdrScrollTarget, sendTerminalWheel])
 
   const zoomPercent = Math.round((fontSize / DEFAULT_FONT_SIZE) * 100)
 

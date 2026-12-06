@@ -181,6 +181,7 @@ export const CopyChatView: React.FC<CopyChatViewProps> = ({
   const [error, setError] = useState<string | null>(null)
   const [picked, setPicked] = useState<Set<string>>(() => new Set())
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
+  const request = useRef<AbortController | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const prependedHeightRef = useRef<number | null>(null)
   const stickToBottomRef = useRef(true)
@@ -206,10 +207,21 @@ export const CopyChatView: React.FC<CopyChatViewProps> = ({
     }
   }, [active])
 
+  useEffect(() => () => {
+    request.current?.abort()
+    request.current = null
+  }, [paneId])
+
   const refresh = useCallback(async () => {
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    setLoadingOlder(false)
     setRefreshing(true)
     setError(null)
-    const result = await fetchTranscript(paneId)
+    const result = await fetchTranscript(paneId, { signal: controller.signal })
+    if (controller.signal.aborted) return
+    request.current = null
     setRefreshing(false)
     if (!result.ok) {
       setError(result.message)
@@ -224,9 +236,13 @@ export const CopyChatView: React.FC<CopyChatViewProps> = ({
   }, [paneId])
 
   const loadOlder = useCallback(async () => {
-    if (cursor === null || loadingOlder) return
+    if (cursor === null || request.current) return
+    const controller = new AbortController()
+    request.current = controller
     setLoadingOlder(true)
-    const result = await fetchTranscript(paneId, { before: cursor, session: page.session })
+    const result = await fetchTranscript(paneId, { signal: controller.signal, before: cursor, session: page.session })
+    if (controller.signal.aborted) return
+    request.current = null
     setLoadingOlder(false)
     if (!result.ok) {
       if (result.code === 'session_changed') void refresh()
@@ -236,7 +252,7 @@ export const CopyChatView: React.FC<CopyChatViewProps> = ({
     prependedHeightRef.current = scrollRef.current?.scrollHeight ?? null
     setCursor(result.page.cursor)
     setBlocks(previous => [...result.page.blocks, ...previous])
-  }, [cursor, loadingOlder, paneId, page.session, refresh])
+  }, [cursor, paneId, page.session, refresh])
 
   const handleScroll = () => {
     const scroller = scrollRef.current

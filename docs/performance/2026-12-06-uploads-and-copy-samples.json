@@ -1,0 +1,731 @@
+{
+ "baseline": "bdbf7bc",
+ "transferMs": [
+  {
+   "port": 7702,
+   "profile": "P2",
+   "action": "file",
+   "plain": 524338,
+   "wire": 233794,
+   "encoding": "gzip",
+   "status": 200,
+   "elapsedMs": 9292
+  },
+  {
+   "port": 7701,
+   "profile": "P2-shared",
+   "action": "dump",
+   "plain": 917516,
+   "wire": null,
+   "encoding": "identity",
+   "status": "net::ERR_ABORTED",
+   "elapsedMs": 20363
+  },
+  {
+   "port": 7702,
+   "profile": "P2-shared",
+   "action": "dump",
+   "plain": 917516,
+   "wire": 408848,
+   "encoding": "gzip",
+   "status": 200,
+   "elapsedMs": 14072
+  },
+  {
+   "port": 7701,
+   "profile": "P2",
+   "action": "binary",
+   "plain": 1310720,
+   "wire": null,
+   "encoding": "identity",
+   "status": "net::ERR_ABORTED",
+   "elapsedMs": 30222
+  },
+  {
+   "port": 7702,
+   "profile": "P2",
+   "action": "binary",
+   "plain": 1310720,
+   "wire": 1310720,
+   "encoding": "identity",
+   "status": 200,
+   "elapsedMs": 43081
+  },
+  {
+   "port": 7701,
+   "profile": "P2",
+   "action": "dump",
+   "plain": 262186,
+   "wire": 262186,
+   "encoding": "identity",
+   "status": 200,
+   "elapsedMs": 9154
+  },
+  {
+   "port": 7702,
+   "profile": "P2",
+   "action": "dump",
+   "plain": 262186,
+   "wire": 117072,
+   "encoding": "gzip",
+   "status": 200,
+   "elapsedMs": 4572
+  },
+  {
+   "port": 7701,
+   "profile": "P2",
+   "action": "file",
+   "plain": 524338,
+   "wire": 524338,
+   "encoding": "identity",
+   "status": 200,
+   "elapsedMs": 18340
+  },
+  {
+   "port": 7702,
+   "profile": "P2",
+   "action": "file",
+   "plain": 524338,
+   "wire": 233794,
+   "encoding": "gzip",
+   "status": 200,
+   "elapsedMs": 9134
+  },
+  {
+   "port": 7702,
+   "profile": "P2",
+   "action": "paste",
+   "plain": 524338,
+   "wire": 233794,
+   "encoding": "gzip",
+   "status": 200,
+   "elapsedMs": 9092
+  }
+ ],
+ "uploadRssKiB": {
+  "idle-repro-dump": [
+   {
+    "port": 7701,
+    "startKiB": 6588,
+    "activeKiB": 110484,
+    "deltaKiB": 103896
+   },
+   {
+    "port": 7702,
+    "startKiB": 6868,
+    "activeKiB": 19256,
+    "deltaKiB": 12388
+   }
+  ],
+  "idle-repro-upload": [
+   {
+    "port": 7701,
+    "startKiB": 6716,
+    "activeKiB": 107808,
+    "deltaKiB": 101092
+   },
+   {
+    "port": 7702,
+    "startKiB": 6696,
+    "activeKiB": 18664,
+    "deltaKiB": 11968
+   }
+  ],
+  "idle-rss-dump": [
+   {
+    "port": 7701,
+    "startKiB": 6576,
+    "activeKiB": 106956,
+    "deltaKiB": 100380
+   },
+   {
+    "port": 7702,
+    "startKiB": 6748,
+    "activeKiB": 19764,
+    "deltaKiB": 13016
+   }
+  ],
+  "idle-rss-gzip-dump": {
+   "route": "dump-file",
+   "startKiB": 6888,
+   "activeKiB": 9392,
+   "deltaKiB": 2504
+  },
+  "idle-rss-gzip-upload": {
+   "route": "upload",
+   "startKiB": 6868,
+   "activeKiB": 9456,
+   "deltaKiB": 2588
+  },
+  "idle-rss-raw": [
+   {
+    "port": 7701,
+    "startKiB": 6484,
+    "activeKiB": 106780,
+    "deltaKiB": 100296
+   },
+   {
+    "port": 7702,
+    "startKiB": 6820,
+    "activeKiB": 17768,
+    "deltaKiB": 10948
+   }
+  ]
+ },
+ "smallUploadMs": {
+  "7701": [
+   0.165,
+   0.191,
+   0.165,
+   0.193,
+   0.182,
+   0.17,
+   0.224,
+   0.189,
+   0.156,
+   0.211,
+   0.159,
+   0.183,
+   0.178,
+   0.191,
+   0.155,
+   0.16,
+   0.167,
+   0.177,
+   0.145,
+   0.187,
+   0.157,
+   0.195,
+   0.21,
+   0.225,
+   0.174,
+   0.177,
+   0.17,
+   0.186,
+   0.152,
+   0.188,
+   0.148,
+   0.215,
+   0.158,
+   0.186,
+   0.154,
+   0.163,
+   0.149,
+   0.172,
+   0.142,
+   0.183,
+   0.151,
+   0.188,
+   0.144,
+   0.162,
+   0.16,
+   0.167,
+   0.142,
+   0.177,
+   0.157,
+   0.18,
+   0.14,
+   0.173,
+   0.164,
+   0.166,
+   0.142,
+   0.243,
+   0.17,
+   0.181,
+   0.175,
+   0.185
+  ],
+  "7702": [
+   0.223,
+   0.166,
+   0.205,
+   0.173,
+   0.183,
+   0.176,
+   0.218,
+   0.208,
+   0.199,
+   0.171,
+   0.179,
+   0.171,
+   0.183,
+   0.155,
+   0.183,
+   0.149,
+   0.181,
+   0.178,
+   0.176,
+   0.16,
+   0.169,
+   0.148,
+   0.195,
+   0.159,
+   0.204,
+   0.162,
+   0.172,
+   0.187,
+   0.2,
+   0.165,
+   0.172,
+   0.181,
+   0.179,
+   0.146,
+   0.193,
+   0.152,
+   0.168,
+   0.165,
+   0.17,
+   0.163,
+   0.17,
+   0.16,
+   0.172,
+   0.144,
+   0.18,
+   0.169,
+   0.159,
+   0.151,
+   0.177,
+   0.15,
+   0.198,
+   0.155,
+   0.171,
+   0.168,
+   0.188,
+   0.161,
+   0.182,
+   0.161,
+   0.195,
+   0.158
+  ]
+ },
+ "history": [
+  {
+   "port": 7702,
+   "jsonBytes": 54027,
+   "latestMs": 9234,
+   "canPage": true,
+   "closeToEnd": 74,
+   "digest": "bac74eb83e88856be897dadf33516e58535ac62d7d7249eaaab26ba21bfad3a7",
+   "olderDigest": "b0f51cd1b2a466253f4f8da3fc1220697ef2bf4a3942b1f8652c9fe6e7c395d5",
+   "readMs": 8953,
+   "decodedBytes": 54027
+  },
+  {
+   "port": 7701,
+   "jsonBytes": 54027,
+   "latestMs": 3538,
+   "canPage": false,
+   "closeToEnd": 2789,
+   "digest": "bac74eb83e88856be897dadf33516e58535ac62d7d7249eaaab26ba21bfad3a7",
+   "olderDigest": "b0f51cd1b2a466253f4f8da3fc1220697ef2bf4a3942b1f8652c9fe6e7c395d5",
+   "readMs": 3289,
+   "decodedBytes": 18744
+  },
+  {
+   "port": 7702,
+   "jsonBytes": 54027,
+   "latestMs": 9342,
+   "canPage": true,
+   "closeToEnd": 61,
+   "digest": "bac74eb83e88856be897dadf33516e58535ac62d7d7249eaaab26ba21bfad3a7",
+   "olderDigest": "b0f51cd1b2a466253f4f8da3fc1220697ef2bf4a3942b1f8652c9fe6e7c395d5",
+   "readMs": 9057,
+   "decodedBytes": 54027
+  },
+  {
+   "port": 7701,
+   "jsonBytes": 54027,
+   "latestMs": 3560,
+   "canPage": false,
+   "closeToEnd": 2761,
+   "digest": "bac74eb83e88856be897dadf33516e58535ac62d7d7249eaaab26ba21bfad3a7",
+   "olderDigest": "b0f51cd1b2a466253f4f8da3fc1220697ef2bf4a3942b1f8652c9fe6e7c395d5",
+   "readMs": 3289,
+   "decodedBytes": 18744
+  }
+ ],
+ "transcript": [
+  {
+   "port": 7701,
+   "bytes": 47139,
+   "correctTab": false,
+   "closeMs": 4752,
+   "digest": "c069f64c339342a9a7670b36c5a5591baf44ac298690573484f60c3505f4c2e9",
+   "readMs": 5127
+  },
+  {
+   "port": 7702,
+   "bytes": 47139,
+   "correctTab": true,
+   "closeMs": 58,
+   "digest": "c069f64c339342a9a7670b36c5a5591baf44ac298690573484f60c3505f4c2e9",
+   "readMs": 8766
+  }
+ ],
+ "webkitHistory": [
+  {
+   "port": 28893,
+   "version": "26.4",
+   "canPage": false,
+   "closeToEnd": 3227,
+   "sent": 17408,
+   "wire": 36738
+  },
+  {
+   "port": 28894,
+   "version": "26.4",
+   "canPage": true,
+   "closeToEnd": 35,
+   "sent": 36738,
+   "wire": 36738
+  }
+ ],
+ "uploadRecipients": {
+  "herdr": [
+   {
+    "port": 7702,
+    "action": "toolbar",
+    "nav": "internal",
+    "posts": 1,
+    "pathInShell": false,
+    "pathInA": false,
+    "pathInB": false,
+    "countA": 0,
+    "countB": 0,
+    "recoverable": true,
+    "explicitInsert": true
+   },
+   {
+    "port": 7702,
+    "action": "paste",
+    "nav": "internal",
+    "posts": 1,
+    "pathInShell": false,
+    "pathInA": false,
+    "pathInB": false,
+    "countA": 0,
+    "countB": 0,
+    "recoverable": true,
+    "explicitInsert": true
+   },
+   {
+    "port": 7702,
+    "action": "toolbar",
+    "nav": "hash",
+    "posts": 1,
+    "pathInShell": false,
+    "pathInA": false,
+    "pathInB": false,
+    "countA": 0,
+    "countB": 0,
+    "recoverable": true,
+    "explicitInsert": true
+   },
+   {
+    "port": 7702,
+    "action": "paste",
+    "nav": "hash",
+    "posts": 1,
+    "pathInShell": false,
+    "pathInA": false,
+    "pathInB": false,
+    "countA": 0,
+    "countB": 0,
+    "recoverable": true,
+    "explicitInsert": true
+   },
+   {
+    "port": 7702,
+    "action": "toolbar",
+    "nav": "close",
+    "posts": 1,
+    "pathInShell": false,
+    "pathInA": false,
+    "pathInB": false,
+    "countA": 0,
+    "countB": 0
+   },
+   {
+    "port": 7702,
+    "action": "paste",
+    "nav": "close",
+    "posts": 1,
+    "pathInShell": false,
+    "pathInA": false,
+    "pathInB": false,
+    "countA": 0,
+    "countB": 0
+   },
+   {
+    "port": 7702,
+    "action": "toolbar",
+    "nav": "none",
+    "posts": 1,
+    "pathInShell": false,
+    "pathInA": true,
+    "pathInB": false,
+    "countA": 59,
+    "countB": 0
+   },
+   {
+    "port": 7702,
+    "action": "paste",
+    "nav": "none",
+    "posts": 1,
+    "pathInShell": false,
+    "pathInA": true,
+    "pathInB": false,
+    "countA": 57,
+    "countB": 0
+   }
+  ],
+  "tmux": [
+   {
+    "act": "toolbar",
+    "sw": false,
+    "orig": "uploadB",
+    "next": "uploadA",
+    "posts": 1,
+    "bytes": 16,
+    "diskVerified": true,
+    "verifiedRecipient": "uploadB",
+    "manual": false
+   },
+   {
+    "act": "paste",
+    "sw": false,
+    "orig": "uploadB",
+    "next": "uploadA",
+    "posts": 1,
+    "bytes": 16,
+    "diskVerified": true,
+    "verifiedRecipient": "uploadB",
+    "manual": false
+   },
+   {
+    "act": "toolbar",
+    "sw": true,
+    "orig": "uploadB",
+    "next": "uploadA",
+    "posts": 1,
+    "bytes": 16,
+    "diskVerified": true,
+    "verifiedRecipient": "uploadA",
+    "manual": true
+   },
+   {
+    "act": "paste",
+    "sw": true,
+    "orig": "uploadA",
+    "next": "uploadB",
+    "posts": 1,
+    "bytes": 16,
+    "diskVerified": true,
+    "verifiedRecipient": "uploadB",
+    "manual": true
+   }
+  ],
+  "shell": [
+   {
+    "act": "toolbar",
+    "sw": false,
+    "orig": "plaintoolbar",
+    "next": "absent",
+    "posts": 1,
+    "bytes": 16,
+    "diskVerified": true,
+    "verifiedRecipient": "plaintoolbar",
+    "manual": false
+   },
+   {
+    "act": "paste",
+    "sw": false,
+    "orig": "plainpaste",
+    "next": "absent",
+    "posts": 1,
+    "bytes": 16,
+    "diskVerified": true,
+    "verifiedRecipient": "plainpaste",
+    "manual": false
+   }
+  ]
+ },
+ "rollingAndFaults": [
+  {
+   "ui": 2,
+   "server": 2,
+   "action": "toolbar",
+   "fault": "no-stream",
+   "posts": 1,
+   "files": 1
+  },
+  {
+   "ui": 2,
+   "server": 2,
+   "action": "dump",
+   "fault": "no-stream",
+   "posts": 1,
+   "files": 1
+  },
+  {
+   "ui": 2,
+   "server": 2,
+   "action": "toolbar",
+   "fault": "stream-error",
+   "posts": 1,
+   "files": 1
+  },
+  {
+   "ui": 2,
+   "server": 2,
+   "action": "dump",
+   "fault": "stream-error",
+   "posts": 1,
+   "files": 1
+  },
+  {
+   "ui": 2,
+   "server": 2,
+   "action": "toolbar",
+   "fault": "415",
+   "posts": 2,
+   "files": 1
+  },
+  {
+   "ui": 2,
+   "server": 2,
+   "action": "dump",
+   "fault": "415",
+   "posts": 2,
+   "files": 1
+  },
+  {
+   "ui": 2,
+   "server": 2,
+   "action": "toolbar",
+   "fault": "500",
+   "posts": 1,
+   "files": 0
+  },
+  {
+   "ui": 2,
+   "server": 2,
+   "action": "dump",
+   "fault": "500",
+   "posts": 1,
+   "files": 0
+  },
+  {
+   "ui": 2,
+   "server": 2,
+   "action": "toolbar",
+   "fault": "lost",
+   "posts": 1,
+   "files": 1
+  },
+  {
+   "ui": 2,
+   "server": 2,
+   "action": "dump",
+   "fault": "lost",
+   "posts": 1,
+   "files": 1
+  },
+  {
+   "ui": 1,
+   "server": 2,
+   "action": "toolbar",
+   "fault": "normal",
+   "posts": 1,
+   "files": 1
+  },
+  {
+   "ui": 1,
+   "server": 2,
+   "action": "paste",
+   "fault": "normal",
+   "posts": 1,
+   "files": 1
+  },
+  {
+   "ui": 1,
+   "server": 2,
+   "action": "dump",
+   "fault": "normal",
+   "posts": 1,
+   "files": 1
+  },
+  {
+   "ui": 1,
+   "server": 2,
+   "action": "binary",
+   "fault": "normal",
+   "posts": 1,
+   "files": 1
+  },
+  {
+   "ui": 2,
+   "server": 1,
+   "action": "toolbar",
+   "fault": "normal",
+   "posts": 2,
+   "files": 1
+  },
+  {
+   "ui": 2,
+   "server": 1,
+   "action": "paste",
+   "fault": "normal",
+   "posts": 2,
+   "files": 1
+  },
+  {
+   "ui": 2,
+   "server": 1,
+   "action": "dump",
+   "fault": "normal",
+   "posts": 2,
+   "files": 1
+  },
+  {
+   "ui": 2,
+   "server": 1,
+   "action": "binary",
+   "fault": "normal",
+   "posts": 1,
+   "files": 1
+  },
+  {
+   "ui": 2,
+   "server": 2,
+   "action": "toolbar",
+   "fault": "normal",
+   "posts": 1,
+   "files": 1
+  },
+  {
+   "ui": 2,
+   "server": 2,
+   "action": "paste",
+   "fault": "normal",
+   "posts": 1,
+   "files": 1
+  },
+  {
+   "ui": 2,
+   "server": 2,
+   "action": "dump",
+   "fault": "normal",
+   "posts": 1,
+   "files": 1
+  },
+  {
+   "ui": 2,
+   "server": 2,
+   "action": "binary",
+   "fault": "normal",
+   "posts": 1,
+   "files": 1
+  }
+ ]
+}
