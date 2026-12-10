@@ -146,3 +146,43 @@ async fn list_exposes_split_axes_without_exposing_unavailable_terminals() {
         "axis":"row", "weights":[2.0,1.0], "children":["t1",{"axis":"column","children":["t2",null,null]}]
     }));
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn configured_peer_keeps_duplicate_ids_separate_and_routes_actions() {
+    let _env = common::EnvGuard::set(&[("HERDR_LOCAL_PEER", "botmux=sherlock")]);
+    let hc = common::fake_herdr(|method, params| match method {
+        "doc.get" => json!({"version":1,"value":{"spaces":[{"id":"sp","name":"agent-home","tabs":[
+            {"id":"tab","root":{"type":"row","children":[{"content":{"terminal":"t1"}},{"content":{"terminal":"t2"}}]}}
+        ]}]}}),
+        "terminal.list" => json!({"machines":[{"name":"botmux","state":"connected"}],"terminals":[
+            {"address":"t1","state":"live"},{"address":"botmux/t1","state":"live"},
+            {"address":"botmux/t2","state":"live"},{"address":"other/t1","state":"live"}]}),
+        "terminal.read" => json!({"text":params["terminal"]}),
+        "doc.set" => {
+            assert_eq!(params["on"], "botmux");
+            assert_eq!(params["value"]["spaces"][0]["id"], "sp");
+            assert_eq!(params["value"]["spaces"][0]["name"], "renamed");
+            json!({})
+        }
+        _ => panic!("unexpected method {method}"),
+    });
+    let app = common::test_app();
+    let snapshot = common::body_json(common::send_get(app.clone(), "/api/herdr/list").await).await;
+    assert_eq!(snapshot["workspaces"][1]["machine_label"], "sherlock");
+    assert_eq!(snapshot["workspaces"][1]["workspace_id"], "botmux/sp");
+    assert_eq!(snapshot["tabs"][1]["tab_id"], "botmux/tab");
+    assert_eq!(snapshot["tabs"][1]["layout"]["children"], json!(["botmux/t1","botmux/t2"]));
+    assert_eq!(snapshot["panes"][0]["pane_id"], "t1");
+    assert_eq!(snapshot["panes"][1]["pane_id"], "botmux/t1");
+    let history = common::body_json(common::send_get(app.clone(), "/api/herdr/page-up?pane=botmux/t1").await).await;
+    assert_eq!(history["lines"], json!(["botmux/t1"]));
+    let rename = common::send_post_json(app.clone(), "/api/herdr/rename",
+        json!({"kind":"workspace","id":"botmux/sp","label":"renamed"})).await;
+    assert_eq!(rename.status(), 200);
+    let count = hc.calls.lock().unwrap().len();
+    for id in ["other/t1", "botmux/other/t1", "botmux/sp"] {
+        assert_eq!(common::send_get(app.clone(), &format!("/api/herdr/page-up?pane={id}")).await.status(), 400);
+    }
+    assert_eq!(hc.calls.lock().unwrap().len(), count);
+}

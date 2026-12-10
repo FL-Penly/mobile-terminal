@@ -30,6 +30,15 @@ const STATUS_STYLE: Record<AgentStatus, { label: string; dot: string }> = {
   unknown: { label: '未知', dot: 'bg-text-muted' },
 }
 
+const MachineBadge: React.FC<{ label?: string }> = ({ label }) => label ? (
+  <span className="inline-flex max-w-[40%] shrink-0 items-center gap-1 rounded bg-accent-orange/10 px-1.5 py-0.5 text-[10px] font-medium text-accent-orange" title={label}>
+    <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" className="h-3 w-3 shrink-0">
+      <rect x="1.5" y="2" width="13" height="9" rx="1.5" /><path d="M8 11v3m-3 0h6" />
+    </svg>
+    <span className="truncate">{label}</span>
+  </span>
+) : null
+
 const WorkspaceIcon: React.FC = () => (
   <svg className="h-3.5 w-3.5 shrink-0 text-accent-blue" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" aria-hidden="true">
     <path d="M2 3.25h4l1.5 1.5H14v7.5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" strokeLinejoin="round" />
@@ -264,9 +273,10 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
   }
 
   // Moves go to Herdr itself, so the sidebar and the Herdr TUI always share one order.
+  const workspaceMachine = (id: string) => payload?.workspaces?.find(row => row.workspace_id === id)?.machine
   const move = (kind: 'workspace' | 'tab', id: string, targetId: string, after: boolean) => {
     const ids = kind === 'workspace'
-      ? (payload?.workspaces ?? []).map(workspace => workspace.workspace_id)
+      ? (payload?.workspaces ?? []).filter(workspace => workspace.machine === workspaceMachine(id)).map(workspace => workspace.workspace_id)
       : (payload?.tabs ?? []).filter(tab => tab.workspace_id === tabWorkspace(id)).map(tab => tab.tab_id)
     const boundary = herdrMoveBoundary(ids, id, targetId, after)
     if (boundary === null) return
@@ -282,7 +292,8 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
 
   const menuItems = (target: MenuTarget): MenuItem[] => {
     if (target.kind === 'workspace') {
-      const { workspace, siblings } = target
+      const { workspace } = target
+      const siblings = target.siblings.filter(row => row.machine === workspace.machine)
       const index = siblings.findIndex(candidate => candidate.workspaceId === workspace.workspaceId)
       const above = siblings[index - 1]
       const below = siblings[index + 1]
@@ -379,7 +390,7 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
 
   const dropZone = (kind: 'workspace' | 'tab', id: string, workspaceId: string) => ({
     onDragOver: (event: React.DragEvent<HTMLElement>) => {
-      if (!drag || drag.kind !== kind || drag.id === id || (kind === 'tab' && drag.workspaceId !== workspaceId)) return
+      if (!drag || drag.kind !== kind || drag.id === id || workspaceMachine(drag.workspaceId) !== workspaceMachine(workspaceId) || (kind === 'tab' && drag.workspaceId !== workspaceId)) return
       event.preventDefault()
       event.stopPropagation()
       const box = event.currentTarget.getBoundingClientRect()
@@ -404,7 +415,7 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
   ].some(value => value?.toLocaleLowerCase().includes(query))
 
   const visible = tree.flatMap(workspace => {
-    if (!query || workspace.label.toLocaleLowerCase().includes(query)) return [workspace]
+    if (!query || workspace.label.toLocaleLowerCase().includes(query) || workspace.machineLabel?.toLocaleLowerCase().includes(query)) return [workspace]
     const tabs = workspace.tabs.filter(tab => tabPanes(tab).some(pane => matchesPane(pane, tab)))
     return tabs.length > 0 ? [{ ...workspace, tabs }] : []
   })
@@ -597,14 +608,17 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
             onDragStart={event => { if (movable) startDrag(event, 'workspace', workspace.workspaceId, workspace.workspaceId) }}
             onDragEnd={endDrag}
             aria-expanded={open}
-            aria-label={`工作区 ${workspace.label}`}
+            aria-label={[`工作区 ${workspace.label}`, workspace.machineLabel].filter(Boolean).join(' · ')}
             title={`Workspace: ${workspace.label}${workspace.workspaceId ? ` (${workspace.workspaceId})` : ''}`}
             className="flex min-h-8 min-w-0 flex-1 select-none items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs font-medium text-text-secondary hover:text-text-primary focus-visible:outline-accent-purple [@media(pointer:coarse)]:min-h-11 [-webkit-touch-callout:none]"
           >
             <span className="w-3 shrink-0 text-text-muted">{open ? '▾' : '▸'}</span>
             <WorkspaceIcon />
             <span className="min-w-0 flex-1">
-              <span className={`block truncate ${active ? 'text-accent-purple' : 'text-accent-blue'}`}>{workspace.label}</span>
+              <span className="flex items-center gap-1.5">
+                <span className={`truncate ${active ? 'text-accent-purple' : 'text-accent-blue'}`}>{workspace.label}</span>
+                <MachineBadge label={workspace.machineLabel} />
+              </span>
               {active && !open && selectedTitle && <span className="mt-0.5 block truncate text-[11px] font-normal text-text-secondary">{selectedTitle}</span>}
             </span>
             {active && <span className="shrink-0 text-[10px] text-accent-purple">当前</span>}
@@ -681,6 +695,7 @@ export const HerdrTree: React.FC<HerdrTreeProps> = ({
               >
                 <WorkspaceIcon />
                 <span className={`truncate text-sm ${holds ? 'font-medium text-accent-purple' : 'text-text-primary'}`}>{workspace.label}</span>
+                <MachineBadge label={workspace.machineLabel} />
                 {panes.length > 1 && <span className="ml-auto pr-1 text-[11px] text-text-muted">{panes.length}</span>}
               </button>
               {headActions(workspace, terminalsOnly)}

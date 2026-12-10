@@ -21,6 +21,8 @@ export interface HerdrPane {
 }
 
 export interface HerdrWorkspace {
+  machine?: string
+  machine_label?: string
   workspace_id: string
   label?: string
   active_tab_id?: string
@@ -187,6 +189,8 @@ export interface HerdrTreeTab {
 }
 
 export interface HerdrTreeWorkspace {
+  machine?: string
+  machineLabel?: string
   /** Empty for panes whose workspace Herdr no longer lists. */
   workspaceId: string
   label: string
@@ -260,11 +264,15 @@ export const buildHerdrTree = (payload: HerdrListPayload | null): HerdrTreeWorks
   }
   const workspaces = payload.workspaces ?? []
   const listed = new Set(workspaces.map(workspace => workspace.workspace_id))
-  const tree = workspaces.map(workspace => workspaceRows(
-    workspace.workspace_id,
-    nonEmpty(workspace.label) ?? workspace.workspace_id,
-    workspace.active_tab_id,
-  ))
+  const tree = workspaces.map(workspace => ({
+    ...workspaceRows(
+      workspace.workspace_id,
+      nonEmpty(workspace.label) ?? workspace.workspace_id,
+      workspace.active_tab_id,
+    ),
+    machine: workspace.machine,
+    machineLabel: workspace.machine_label,
+  }))
   const orphans = panes.filter(pane => !listed.has(pane.workspace_id)).map(toPane)
   if (orphans.length === 0) return tree
   return [...tree, {

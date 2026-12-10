@@ -17,6 +17,21 @@ describe('Herdr workspace folding', () => {
   beforeEach(() => localStorage.clear())
   afterEach(cleanup)
 
+  it('shows the machine alias and opens the matching pane when both cores have a t1', () => {
+    const onSelect = vi.fn()
+    const machines: HerdrListPayload = {
+      workspaces: [{ workspace_id: 'sp', label: 'agent-home' },
+        { workspace_id: 'botmux/sp', label: 'agent-home', machine: 'botmux', machine_label: 'sherlock' }],
+      panes: [{ workspace_id: 'sp', pane_id: 't1', title: 'Local task', agent: 'codex' },
+        { workspace_id: 'botmux/sp', pane_id: 'botmux/t1', title: 'Peer task', agent: 'codex' }],
+    }
+    render(<HerdrTree {...props} payload={machines} onSelect={onSelect} query="sherlock" />)
+    expect(screen.getByRole('button', { name: '工作区 agent-home · sherlock' })).toBeVisible()
+    expect(screen.queryByText('Local task')).toBeNull()
+    fireEvent.click(screen.getByText('Peer task'))
+    expect(onSelect).toHaveBeenCalledWith('botmux/t1')
+  })
+
   it('folds the selected workspace, retaining its location and live status across refreshes', () => {
     const view = render(<HerdrTree {...props} />)
     const heading = screen.getByRole('button', { name: '工作区 开发' })

@@ -116,7 +116,7 @@ impl AppState {
             tmux_snapshot: Arc::default(),
             tmux_polls: Arc::default(),
             tmux_scan_trigger: Arc::new(tokio::sync::Notify::new()),
-            core: herdr::Core::default(),
+            core: herdr::Core::configured(),
             herdr_resumes: Arc::default(),
             herdr_controllers: Arc::new(Mutex::new(HashMap::new())),
             herdr_snapshot: Arc::new(Mutex::new(Arc::new(HerdrSnapshot::new(serde_json::json!({
@@ -442,7 +442,7 @@ async fn run_herdr_event_session(state: &AppState) -> Result<(), String> {
     // when more notifications arrive during the two RPCs of an active read.
     let observe = async move {
         loop {
-            match events.changed().await {
+            match events.changed(&state.core).await {
                 Ok(()) => {
                     dirty.send_replace(());
                 }
@@ -625,7 +625,7 @@ async fn ws_handler(
 ) -> Response {
     match query.mux.as_deref() {
         Some("herdr") => {
-            let pane_id = match query.pane.filter(|pane| herdr::local_address(pane)) {
+            let pane_id = match query.pane.filter(|pane| state.core.serves_terminal(pane)) {
                 Some(pane_id) => pane_id,
                 None => {
                     return json_error(
@@ -739,7 +739,7 @@ async fn handle_herdr_terminal(socket: WebSocket, state: AppState, pane_id: Stri
         init_rows
     );
 
-    let controller = match herdr::TerminalController::spawn(&pane_id, init_cols, init_rows).await {
+    let controller = match herdr::TerminalController::spawn(&state.core, &pane_id, init_cols, init_rows).await {
         Ok(controller) => controller,
         Err(error) => {
             tracing::error!("{}", error);
@@ -3212,7 +3212,7 @@ async fn api_herdr_seen(
     axum::extract::State(state): axum::extract::State<AppState>,
     Json(body): Json<SeenRequest>,
 ) -> Response {
-    if !herdr::local_address(&body.terminal) {
+    if !state.core.serves_terminal(&body.terminal) {
         return missing_herdr_pane_response();
     }
     let result=async{
@@ -3233,7 +3233,7 @@ async fn api_herdr_paste(
     Query(query): Query<HerdrPaneQuery>,
     Json(body): Json<HerdrPasteRequest>,
 ) -> Response {
-    let pane_id = match required_herdr_pane(query.pane) {
+    let pane_id = match required_herdr_pane(&state.core, query.pane) {
         Ok(pane_id) => pane_id,
         Err(()) => return missing_herdr_pane_response(),
     };
@@ -3418,7 +3418,7 @@ async fn api_herdr_long_run(
     };
     let mut panes = serde_json::Map::new();
     for r in records["terminals"].as_array().into_iter().flatten() {
-        let Some(addr) = r["address"].as_str().filter(|a| herdr::local_address(a)) else {
+        let Some(addr) = r["address"].as_str().filter(|a| state.core.serves_terminal(a)) else {
             continue;
         };
         if r["status"]["app"] != "claude-code" {
@@ -3438,7 +3438,7 @@ async fn api_herdr_split(
     axum::extract::State(state): axum::extract::State<AppState>,
     Query(q): Query<HerdrSplitQuery>,
 ) -> Response {
-    let Ok(a) = required_herdr_pane(q.pane) else {
+    let Ok(a) = required_herdr_pane(&state.core, q.pane) else {
         return missing_herdr_pane_response();
     };
     let axis = match q.direction.as_deref().unwrap_or("right") {
@@ -3462,7 +3462,7 @@ async fn api_herdr_capture_pane(
     axum::extract::State(state): axum::extract::State<AppState>,
     Query(q): Query<HerdrCaptureQuery>,
 ) -> Response {
-    let Ok(a) = required_herdr_pane(q.pane) else {
+    let Ok(a) = required_herdr_pane(&state.core, q.pane) else {
         return missing_herdr_pane_response();
     };
     match state
@@ -3484,7 +3484,7 @@ async fn api_herdr_page_up(
     axum::extract::State(state): axum::extract::State<AppState>,
     Query(q): Query<HerdrPageQuery>,
 ) -> Response {
-    let Ok(a) = required_herdr_pane(q.pane) else {
+    let Ok(a) = required_herdr_pane(&state.core, q.pane) else {
         return missing_herdr_pane_response();
     };
     let before = q.before.unwrap_or(0).min(10000) as usize;
@@ -3525,7 +3525,7 @@ async fn api_herdr_transcript(
     axum::extract::State(state): axum::extract::State<AppState>,
     Query(query): Query<HerdrTranscriptQuery>,
 ) -> Response {
-    let pane_id = match required_herdr_pane(query.pane) {
+    let pane_id = match required_herdr_pane(&state.core, query.pane) {
         Ok(pane_id) => pane_id,
         Err(()) => return missing_herdr_pane_response(),
     };
@@ -3606,8 +3606,8 @@ async fn api_herdr_transcript(
     }
 }
 
-fn required_herdr_pane(pane: Option<String>) -> Result<String, ()> {
-    pane.filter(|pane| herdr::local_address(pane)).ok_or(())
+fn required_herdr_pane(core: &herdr::Core, pane: Option<String>) -> Result<String, ()> {
+    pane.filter(|pane| core.serves_terminal(pane)).ok_or(())
 }
 
 fn missing_herdr_pane_response() -> Response {

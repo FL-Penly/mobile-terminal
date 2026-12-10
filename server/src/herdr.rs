@@ -1,4 +1,4 @@
-//! Herdr 2, local machine only. hc connect owns socket discovery and upgrades.
+//! Herdr 2 on this host, including an explicitly configured same-host peer. hc connect owns socket discovery and upgrades.
 use serde_json::{json, Value};
 use std::{process::Stdio, sync::Arc, time::Duration};
 use tokio::{
@@ -33,7 +33,9 @@ struct Connection {
 }
 impl Connection {
     async fn start() -> Result<Self> {
-        tokio::task::spawn_blocking(Self::launch).await.map_err(err)?
+        tokio::task::spawn_blocking(Self::launch)
+            .await
+            .map_err(err)?
     }
     fn launch() -> Result<Self> {
         let launch = |bin: std::ffi::OsString| {
@@ -85,19 +87,91 @@ fn response(line: &[u8]) -> Result<Value> {
     }
     Ok(v["result"].take())
 }
+/// Public IDs use hc's machine/id syntax. IDs inside a core layout stay local.
+#[derive(Clone, Copy, Default)]
+pub struct Source<'a> {
+    pub machine: Option<&'a str>,
+}
+
+impl Source<'_> {
+    fn qualify(self, id: &str) -> String {
+        match self.machine {
+            Some(name) => format!("{name}/{id}"),
+            None => id.to_owned(),
+        }
+    }
+
+    fn local_id<'a>(self, id: &'a str) -> Option<&'a str> {
+        let bare = match self.machine {
+            Some(name) => id.strip_prefix(name)?.strip_prefix('/')?,
+            None => id,
+        };
+        (!bare.is_empty() && !bare.contains('/')).then_some(bare)
+    }
+}
+
+#[derive(Clone)]
+struct LocalPeer {
+    name: String,
+    label: String,
+}
+
+impl LocalPeer {
+    fn configured() -> Option<Self> {
+        let value = std::env::var("HERDR_LOCAL_PEER").ok()?;
+        let (name, label) = value.split_once('=')?;
+        let label = label.trim();
+        if name.is_empty() || name.contains('/') || label.is_empty() {
+            return None;
+        }
+        Some(Self {
+            name: name.into(),
+            label: label.into(),
+        })
+    }
+}
+
 /// Each connection has one outstanding RPC. Large history reads have their own
 /// serial connection so a slow copy request does not queue unrelated controls.
 #[derive(Clone, Default)]
 pub struct Core {
+    peer: Option<LocalPeer>,
     control: Arc<Mutex<Option<Connection>>>,
     history: Arc<Mutex<Option<Connection>>>,
 }
 impl Core {
+    pub fn configured() -> Self {
+        Self {
+            peer: LocalPeer::configured(),
+            ..Self::default()
+        }
+    }
+
+    fn resolve<'a>(&self, id: &'a str) -> Result<(Source<'_>, &'a str)> {
+        if !id.contains('/') {
+            return Ok((Source::default(), id));
+        }
+        let peer = self.peer.as_ref().ok_or("unknown Herdr source")?;
+        let source = Source {
+            machine: Some(&peer.name),
+        };
+        let bare = source.local_id(id).ok_or("unknown Herdr source")?;
+        Ok((source, bare))
+    }
+
+    pub fn serves_terminal(&self, address: &str) -> bool {
+        self.resolve(address).is_ok_and(|(_, id)| local_address(id))
+    }
+
     pub async fn request(&self, method: &str, params: Value) -> Result<Value> {
         if let Some(t) = params.get("terminal") {
-            check_address(t.as_str().unwrap_or(""))?
+            if !self.serves_terminal(t.as_str().unwrap_or("")) {
+                return Err("expected a local core terminal address".into());
+            }
         }
-        if params.get("on").is_some() {
+        if params.get("on").is_some_and(|on| {
+            on.as_str().is_none() || on.as_str() != self.peer.as_ref().map(|p| p.name.as_str())
+        }) {
             return Err("remote machines are not served".into());
         }
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -121,9 +195,33 @@ impl Core {
         .map_err(err)?
     }
     pub async fn list(&self) -> Result<Value> {
-        let doc = layout::document(self).await?;
+        let local = Source::default();
+        let doc = layout::document(self, local).await?;
         let records = self.request("terminal.list", json!({})).await?;
-        Ok(layout::snapshot(&doc["value"], &records["terminals"]))
+        let mut sidebar = layout::Sidebar::default();
+        sidebar.add_source(&doc["value"], &records["terminals"], local, None);
+        if let Some(peer) = &self.peer {
+            let connected = records["machines"].as_array().is_some_and(|machines| {
+                machines
+                    .iter()
+                    .any(|m| m["name"] == peer.name && m["state"] == "connected")
+            });
+            if connected {
+                let source = Source {
+                    machine: Some(&peer.name),
+                };
+                match layout::document(self, source).await {
+                    Ok(doc) => sidebar.add_source(
+                        &doc["value"],
+                        &records["terminals"],
+                        source,
+                        Some(&peer.label),
+                    ),
+                    Err(e) => tracing::warn!("Could not read Herdr layout for {}: {e}", peer.name),
+                }
+            }
+        }
+        Ok(sidebar.into_payload())
     }
 }
 
@@ -136,7 +234,7 @@ impl EventSubscription {
         connection.line("events.subscribe", json!({})).await?;
         Ok(Self { connection })
     }
-    pub async fn changed(&mut self) -> Result<()> {
+    pub async fn changed(&mut self, core: &Core) -> Result<()> {
         loop {
             let mut line = String::new();
             if self
@@ -156,7 +254,7 @@ impl EventSubscription {
             }
             if event["terminal"]
                 .as_str()
-                .is_some_and(|a| !local_address(a))
+                .is_some_and(|a| !core.serves_terminal(a))
             {
                 continue;
             }
@@ -246,8 +344,10 @@ impl TerminalReader {
 }
 pub struct TerminalController(Child, TerminalReader, TerminalWriter);
 impl TerminalController {
-    pub async fn spawn(address: &str, cols: u16, rows: u16) -> Result<Self> {
-        check_address(address)?;
+    pub async fn spawn(core: &Core, address: &str, cols: u16, rows: u16) -> Result<Self> {
+        if !core.serves_terminal(address) {
+            return Err("unknown terminal address".into());
+        }
         let mut c = Connection::start().await?;
         c.line("hello", json!({"framed":true})).await?;
         let rpc = json!({"jsonrpc":"2.0","id":1,"method":"terminal.attach","params":{"terminal":address,"cols":cols.max(1),"rows":rows.max(1),"history":2000}});

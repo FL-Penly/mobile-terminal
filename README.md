@@ -57,6 +57,15 @@ be closed while a phone lists, opens or rearranges tabs. Set `HERDR_CORE_BIN` to
 select an explicit hc binary; development tests can select an isolated `HC_SESSION`
 and `HC_SOCKET`.
 
+To include a second core session on the **same host**, set
+`export HERDR_LOCAL_PEER=botmux=sherlock` in the service environment (or in
+`.env` when starting with `run.sh`). The left side is a connection already
+registered in the service core's `hc machine ls`. The right side is its sidebar
+label. When connected, the peer's workspaces appear with that label and links
+use addresses such as `botmux/t1`. Ordinary local links such as `t1` still
+select the default core. Configure only a same-host peer because transcript,
+process and working-directory lookups use the server's filesystem.
+
 Opening the same terminal on two clients shares the running program. Switching
 mobile tabs changes the mobile selection. Once an agent terminal has been drawn
 in the foreground, the phone writes its observed turn to `herdr.seen`. Connected

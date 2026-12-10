@@ -1,10 +1,22 @@
-use super::{check_address, local_address, Core, Result};
+use super::{check_address, local_address, Core, Result, Source};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::Read;
 
-pub async fn document(core: &Core) -> Result<Value> {
-    core.request("doc.get", json!({"name":"herdr-app"})).await
+async fn scoped_request(
+    core: &Core,
+    source: Source<'_>,
+    method: &str,
+    mut params: Value,
+) -> Result<Value> {
+    if let Some(machine) = source.machine {
+        params["on"] = json!(machine);
+    }
+    core.request(method, params).await
+}
+
+pub async fn document(core: &Core, source: Source<'_>) -> Result<Value> {
+    scoped_request(core, source, "doc.get", json!({"name":"herdr-app"})).await
 }
 fn rows(v: &Value) -> impl Iterator<Item = &Value> {
     v.as_array().into_iter().flatten()
@@ -23,11 +35,9 @@ fn leaves<'a>(n: &'a Value, out: &mut Vec<&'a Value>) {
 /// Keep the split topology, including anonymous slots for unavailable terminals and mods.
 fn split_layout(node: &Value, live: &HashMap<&str, &Value>) -> Value {
     if let Some(address) = node["content"]["terminal"].as_str() {
-        return if live.contains_key(address) {
-            json!(address)
-        } else {
-            Value::Null
-        };
+        return live
+            .get(address)
+            .map_or(Value::Null, |rec| rec["address"].clone());
     }
     let axis = label(node, "type");
     if !matches!(axis, "row" | "column") {
@@ -90,53 +100,94 @@ pub fn pane_record(rec: &Value) -> Value {
     }
     json!({"pane_id":rec["address"],"cwd":rec["cwd"],"foreground_cwd":rec["foreground"]["cwd"],"terminal_title_stripped":rec["title"],"agent":app,"agent_status":agent_state(rec),"turn":rec["turn"],"seen":rec["labels"]["herdr.seen"],"tokens":tokens})
 }
-pub fn snapshot(layout: &Value, records: &Value) -> Value {
-    let live: HashMap<_, _> = rows(records)
-        .filter(|r| r["state"] == "live")
-        .filter_map(|r| Some((r["address"].as_str()?, r)))
-        .filter(|(a, _)| local_address(a))
-        .collect();
-    let (mut workspaces, mut tabs, mut panes, mut agents) = (vec![], vec![], vec![], vec![]);
-    for space in rows(&layout["spaces"]) {
-        let name = label(space, "name");
-        let folder = std::path::Path::new(label(space, "folder"));
-        let display = if name.is_empty() {
-            folder.file_name().and_then(|s| s.to_str()).unwrap_or("~")
-        } else {
-            name
-        };
-        workspaces.push(json!({"workspace_id":space["id"],"label":display,"cwd":space["folder"]}));
-        for (i, tab) in rows(&space["tabs"]).enumerate() {
-            let mut nodes = vec![];
-            leaves(&tab["root"], &mut nodes);
-            let mut entry = json!({"tab_id":tab["id"],"workspace_id":space["id"],"label":if label(tab,"name").is_empty(){(i+1).to_string()}else{label(tab,"name").to_owned()}});
-            let start = panes.len();
-            for n in nodes {
-                if let Some(rec) = live.get(label(&n["content"], "terminal")) {
-                    let mut pane = pane_record(rec);
-                    pane["workspace_id"] = space["id"].clone();
-                    pane["tab_id"] = tab["id"].clone();
-                    pane["label"] = n["title"].clone();
-                    if !pane["agent"].is_null() {
-                        agents.push(pane.clone())
+#[derive(Default)]
+pub struct Sidebar {
+    workspaces: Vec<Value>,
+    tabs: Vec<Value>,
+    panes: Vec<Value>,
+    agents: Vec<Value>,
+}
+
+impl Sidebar {
+    pub fn add_source(
+        &mut self,
+        layout: &Value,
+        records: &Value,
+        source: Source<'_>,
+        machine_label: Option<&str>,
+    ) {
+        let live: HashMap<_, _> = rows(records)
+            .filter(|r| r["state"] == "live")
+            .filter_map(|r| Some((source.local_id(r["address"].as_str()?)?, r)))
+            .filter(|(a, _)| local_address(a))
+            .collect();
+        let Self {
+            workspaces,
+            tabs,
+            panes,
+            agents,
+        } = self;
+        for space in rows(&layout["spaces"]) {
+            let name = label(space, "name");
+            let folder = std::path::Path::new(label(space, "folder"));
+            let display = if name.is_empty() {
+                folder.file_name().and_then(|s| s.to_str()).unwrap_or("~")
+            } else {
+                name
+            };
+            let sid = source.qualify(label(space, "id"));
+            let mut workspace = json!({"workspace_id":sid,"label":display,"cwd":space["folder"]});
+            if let Some(label) = machine_label {
+                workspace["machine"] = json!(source.machine);
+                workspace["machine_label"] = json!(label);
+            }
+            workspaces.push(workspace);
+            for (i, tab) in rows(&space["tabs"]).enumerate() {
+                let mut nodes = vec![];
+                leaves(&tab["root"], &mut nodes);
+                let tid = source.qualify(label(tab, "id"));
+                let mut entry = json!({"tab_id":tid,"workspace_id":sid,"label":if label(tab,"name").is_empty(){(i+1).to_string()}else{label(tab,"name").to_owned()}});
+                let start = panes.len();
+                for n in nodes {
+                    if let Some(rec) = live.get(label(&n["content"], "terminal")) {
+                        let mut pane = pane_record(rec);
+                        pane["workspace_id"] = json!(sid);
+                        pane["tab_id"] = json!(tid);
+                        pane["label"] = n["title"].clone();
+                        if !pane["agent"].is_null() {
+                            agents.push(pane.clone())
+                        }
+                        panes.push(pane);
                     }
-                    panes.push(pane);
                 }
+                if panes.len() - start > 1 && tab["root"]["hidden"] != true {
+                    entry["layout"] = split_layout(&tab["root"], &live);
+                }
+                tabs.push(entry);
             }
-            if panes.len() - start > 1 && tab["root"]["hidden"] != true {
-                entry["layout"] = split_layout(&tab["root"], &live);
-            }
-            tabs.push(entry);
         }
     }
-    json!({"mux":"herdr","workspaces":workspaces,"tabs":tabs,"panes":panes,"agents":agents})
+
+    pub fn into_payload(self) -> Value {
+        let Self {
+            workspaces,
+            tabs,
+            panes,
+            agents,
+        } = self;
+        json!({"mux":"herdr","workspaces":workspaces,"tabs":tabs,"panes":panes,"agents":agents})
+    }
 }
 fn array(v: &mut Value) -> Result<&mut Vec<Value>> {
     v.as_array_mut().ok_or_else(|| "invalid core layout".into())
 }
-async fn edit(core: &Core, mut change: impl FnMut(&mut Vec<Value>) -> Result<()>) -> Result<()> {
+async fn edit(
+    core: &Core,
+    source: Source<'_>,
+    mut change: impl FnMut(&mut Vec<Value>) -> Result<()>,
+) -> Result<()> {
     for _ in 0..6 {
-        let d = document(core).await?;
+        let d = document(core, source).await?;
         let mut layout = d["value"].clone();
         if layout.is_null() {
             layout = json!({"spaces":[]})
@@ -145,12 +196,13 @@ async fn edit(core: &Core, mut change: impl FnMut(&mut Vec<Value>) -> Result<()>
         if layout == d["value"] {
             return Ok(());
         }
-        match core
-            .request(
-                "doc.set",
-                json!({"name":"herdr-app","version":d["version"],"value":layout}),
-            )
-            .await
+        match scoped_request(
+            core,
+            source,
+            "doc.set",
+            json!({"name":"herdr-app","version":d["version"],"value":layout}),
+        )
+        .await
         {
             Ok(_) => return Ok(()),
             Err(s) if s.contains("conflict") || s.contains("version") => continue,
@@ -172,7 +224,14 @@ pub async fn create(
     name: &str,
     cwd: Option<&str>,
 ) -> Result<String> {
-    let existing = document(core).await?;
+    let (source, space) = match space {
+        Some(id) => {
+            let (source, bare) = core.resolve(id)?;
+            (source, Some(bare))
+        }
+        None => (Source::default(), None),
+    };
+    let existing = document(core, source).await?;
     let folder = match space {
         Some(s) => {
             let w = rows(&existing["value"]["spaces"])
@@ -191,13 +250,16 @@ pub async fn create(
     };
     let tid = id("tb")?;
     let pid = id("p")?;
-    let result=core.request("terminal.run",json!({"keep":true,"no_parent":true,"cwd":folder,"labels":{"herdr.space":sid,"herdr.tab":tid,"herdr.seen":"0"}})).await?;
+    let result=scoped_request(core,source,"terminal.run",json!({"keep":true,"no_parent":true,"cwd":folder,"labels":{"herdr.space":sid,"herdr.tab":tid,"herdr.seen":"0"}})).await?;
     let addr = result["address"]
         .as_str()
         .ok_or("core returned no address")?
         .to_owned();
-    check_address(&addr)?;
-    let saved=edit(core,|spaces|{
+    let local = source
+        .local_id(&addr)
+        .ok_or("created terminal on unexpected source")?;
+    check_address(local)?;
+    let saved=edit(core,source,|spaces|{
         let w=if let Some(w)=spaces.iter_mut().find(|w|w["id"]==sid){w}else{
             if space.is_some(){return Err("space closed during create".into())}
             spaces.push(json!({"id":sid,"name":name,"folder":folder,"tabs":[]}));spaces.last_mut().unwrap()
@@ -205,7 +267,7 @@ pub async fn create(
         if space.is_none(){w["name"]=json!(name);w["folder"]=json!(folder);}
         let tabs=array(&mut w["tabs"])?;
         if let Some(t)=tabs.iter_mut().find(|t|t["id"]==tid){if space.is_some(){t["name"]=json!(name);}}
-        else{tabs.push(json!({"id":tid,"name":if space.is_some(){name}else{""},"root":{"id":tid,"type":"row","children":[{"id":pid,"type":"block","content":{"terminal":addr}}]}}))}
+        else{tabs.push(json!({"id":tid,"name":if space.is_some(){name}else{""},"root":{"id":tid,"type":"row","children":[{"id":pid,"type":"block","content":{"terminal":local}}]}}))}
         Ok(())
     }).await;
     if let Err(e) = saved {
@@ -222,7 +284,8 @@ pub async fn change(
     name: Option<&str>,
     index: Option<usize>,
 ) -> Result<()> {
-    edit(core, |spaces| {
+    let (source, target) = core.resolve(target)?;
+    edit(core, source, |spaces| {
         let items = match kind {
             "workspace" => spaces,
             "tab" => spaces
@@ -259,17 +322,22 @@ fn prune(node: &mut Value, closed: &[String]) -> bool {
     had_children && children.is_empty()
 }
 pub async fn close(core: &Core, pane: Option<String>, space: Option<String>) -> Result<()> {
-    let doc = document(core).await?;
+    let (source, id) = core.resolve(
+        pane.as_deref()
+            .or(space.as_deref())
+            .ok_or("missing close target")?,
+    )?;
+    let doc = document(core, source).await?;
     let mut targets = vec![];
     let mut selected_tabs = vec![];
     match (pane.as_deref(), space.as_deref()) {
-        (Some(a), None) => {
-            check_address(a)?;
-            targets.push(a.to_owned())
+        (Some(_), None) => {
+            check_address(id)?;
+            targets.push(id.to_owned())
         }
-        (None, Some(s)) => {
+        (None, Some(_)) => {
             let row = rows(&doc["value"]["spaces"])
-                .find(|w| w["id"] == s)
+                .find(|w| w["id"] == id)
                 .ok_or("unknown local space")?;
             let mut nodes = vec![];
             for tab in rows(&row["tabs"]) {
@@ -286,7 +354,8 @@ pub async fn close(core: &Core, pane: Option<String>, space: Option<String>) -> 
     }
     let mut closed = vec![];
     let mut failure = None;
-    for address in targets {
+    for local in targets {
+        let address = source.qualify(&local);
         let r = core
             .request("terminal.get", json!({"terminal":address}))
             .await;
@@ -303,11 +372,11 @@ pub async fn close(core: &Core, pane: Option<String>, space: Option<String>) -> 
             failure = Some(e);
             break;
         }
-        closed.push(address)
+        closed.push(local)
     }
-    edit(core, |spaces| {
+    edit(core, source, |spaces| {
         spaces.retain_mut(|w| {
-            let closing_space = space.as_deref().is_some_and(|id| w["id"] == id);
+            let closing_space = space.is_some() && w["id"] == id;
             let Some(tabs) = w["tabs"].as_array_mut() else {
                 return true;
             };
@@ -337,7 +406,8 @@ pub async fn close(core: &Core, pane: Option<String>, space: Option<String>) -> 
 /// Split the existing core terminal's tab. The desktop may already have
 /// adopted the labelled terminal; replace that provisional position on retry.
 pub async fn split(core: &Core, target: &str, axis: &str, folder: Option<&str>) -> Result<String> {
-    check_address(target)?;
+    let (source, bare_target) = core.resolve(target)?;
+    check_address(bare_target)?;
     let parent = core
         .request("terminal.get", json!({"terminal":target}))
         .await?;
@@ -353,21 +423,24 @@ pub async fn split(core: &Core, target: &str, axis: &str, folder: Option<&str>) 
         .ok_or("terminal has no folder")?;
     let block_id = id("p")?;
     let wrapper_id = id("n")?;
-    let new=core.request("terminal.run",json!({"cwd":cwd,"keep":true,"no_parent":true,"labels":{"herdr.space":space,"herdr.tab":tab,"herdr.seen":"0"}})).await?;
+    let new=scoped_request(core,source,"terminal.run",json!({"cwd":cwd,"keep":true,"no_parent":true,"labels":{"herdr.space":space,"herdr.tab":tab,"herdr.seen":"0"}})).await?;
     let address = new["address"]
         .as_str()
         .ok_or("core returned no address")?
         .to_owned();
-    check_address(&address)?;
-    let result=edit(core,|spaces|{
+    let local = source
+        .local_id(&address)
+        .ok_or("created terminal on unexpected source")?;
+    check_address(local)?;
+    let result=edit(core,source,|spaces|{
         let w=spaces.iter_mut().find(|s|s["id"]==space).ok_or("space closed during split")?;
         let t=array(&mut w["tabs"])?.iter_mut().find(|t|t["id"]==tab).ok_or("tab closed during split")?;
         let root=&mut t["root"];
-        prune(root,std::slice::from_ref(&address));
-        let leaf=find_leaf(root,target).ok_or("source pane moved during split")?;
+        prune(root,&[local.to_owned()]);
+        let leaf=find_leaf(root,bare_target).ok_or("source pane moved during split")?;
         let mut old=leaf.take();
         let size=old.as_object_mut().and_then(|o|o.remove("size"));
-        *leaf=json!({"type":axis,"id":wrapper_id,"children":[old,{"type":"block","id":block_id,"content":{"terminal":address}}]});
+        *leaf=json!({"type":axis,"id":wrapper_id,"children":[old,{"type":"block","id":block_id,"content":{"terminal":local}}]});
         if let Some(size)=size{leaf["size"]=size}
         Ok(())
     }).await;
